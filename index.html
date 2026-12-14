@@ -13,7 +13,7 @@
     />
     <link rel="stylesheet" href="./styles.css" />
   </head>
-  <body>
+  <body class="locked">
     <!-- Ecrã de Autenticação -->
     <section class="login-screen" id="login-screen" aria-labelledby="login-title">
       <form class="login-card" id="login-form">
@@ -25,7 +25,15 @@
           />
           <p class="eyebrow">Acesso Reservado</p>
         </div>
-        <h1 id="login-title"></h1>
+        <h1 id="login-title">Entrar no Relleno Shifts</h1>
+        <div class="auxiliary-controls">
+          <label>Idioma
+            <select data-language><option value="pt">Português</option><option value="en">English</option></select>
+          </label>
+          <label>Tema
+            <select data-theme-choice><option value="dark">Escuro</option><option value="light">Claro</option></select>
+          </label>
+        </div>
 
         <label>
           Correio Eletrónico
@@ -48,7 +56,19 @@
     <!-- Estrutura Principal da Aplicação -->
     <main class="app-shell">
       <header class="topbar">
-        <div class="topbar-right">
+        <label for="establishment-select">
+          Estabelecimento
+          <select id="establishment-select"></select>
+        </label>
+        <div class="topbar-right auxiliary-controls">
+        <div class="auxiliary-controls">
+          <label>Idioma
+            <select data-language><option value="pt">Português</option><option value="en">English</option></select>
+          </label>
+          <label>Tema
+            <select data-theme-choice><option value="dark">Escuro</option><option value="light">Claro</option></select>
+          </label>
+        </div>
           <button class="secondary-action logout-action" id="logout-button" type="button">
             <i data-lucide="log-out"></i>
             Terminar Sessão
@@ -56,21 +76,19 @@
         </div>
       </header>
 
+      <p id="demo-banner" hidden>Demonstração pública · Dados fictícios</p>
+      <p id="app-status" role="status" aria-live="polite"></p>
+      <section id="employee-portal" aria-labelledby="employee-portal-title">
+        <h1 id="employee-portal-title">A minha escala</h1>
+        <label>Semana (segunda-feira) <input id="employee-week" type="date" required></label>
+        <div id="employee-schedule-status" aria-live="polite"></div>
+      </section>
+
       <!-- Apresentação Central -->
       <section class="stage" aria-labelledby="page-title">
         <div class="hero-copy">
-          <div class="hero-logo-container">
-            <img
-              src="https://cdn.prod.website-files.com/68f0d42a98b7319de2d5a54f/68fc41247fa9b572888d83dd_Relleno_Logotipo_Digital_White.svg"
-              alt="Logótipo Relleno"
-              class="hero-logo-large"
-            />
-            <span class="hero-logo-tag">Shifts</span>
-          </div>
-          <p class="eyebrow">Sistema de Gestão de Escalas</p>
-          <p>
-            Planeie turnos, cruze a disponibilidade da equipa e otimize escalas conforme a previsão de vendas.
-          </p>
+          <h1 id="page-title">Relleno Shifts</h1>
+          <p>Planeie turnos, cruze a disponibilidade da equipa e otimize escalas conforme a previsão de vendas.</p>
         </div>
       </section>
 
@@ -107,6 +125,10 @@
           </div>
           
           <div class="schedule-actions-bar">
+            <label>Semana (segunda-feira) <input id="schedule-week" type="date" required></label>
+            <button type="button" class="secondary-action" id="publish-schedule">Publicar escala</button>
+            <button type="button" class="secondary-action" id="schedule-pdf">Imprimir / PDF</button>
+            <button type="button" class="secondary-action" id="schedule-xlsx">Exportar Excel</button>
             <div class="view-mode-toggle" id="view-mode-toggle">
               <button class="view-btn active" data-view="daily" type="button">Dia</button>
               <button class="view-btn" data-view="weekly" type="button">Semana</button>
@@ -134,6 +156,11 @@
           </div>
           <div class="schedule-alert" id="schedule-alert" hidden></div>
           <div class="schedule-grid mode-daily" id="schedule-grid"></div>
+          <p id="schedule-feedback" role="status" aria-live="polite"></p>
+          <details class="panel" id="schedule-publications">
+            <summary>Histórico de publicações</summary>
+            <div id="schedule-history"></div>
+          </details>
         </section>
       </section>
 
@@ -183,7 +210,35 @@
               Colaboradores no Turno de Noite
               <input id="night-required" type="number" min="1" max="15" value="3" />
             </label>
+            <label>Descanso mínimo entre turnos (horas)
+              <input id="min-rest" type="number" min="1" max="24" value="11" required>
+            </label>
+            <label>Limite de horas por turno
+              <input id="max-shift" type="number" min="1" max="16" value="8" required>
+            </label>
+            <label>Limite de horas por semana
+              <input id="max-weekly" type="number" min="1" max="60" value="48" required>
+            </label>
           </div>
+        </section>
+        <section class="panel" aria-labelledby="calendar-title">
+          <h3 id="calendar-title">Férias, faltas e feriados</h3>
+          <form id="calendar-form" class="rule-list">
+            <label>Tipo
+              <select id="exception-kind">
+                <option value="holiday">Feriado / encerramento</option>
+                <option value="vacation">Férias</option>
+                <option value="absence">Falta</option>
+              </select>
+            </label>
+            <label id="exception-employee-field" hidden>Colaborador <select id="exception-employee"></select></label>
+            <label>Data inicial <input type="date" id="exception-start" required></label>
+            <label>Data final <input type="date" id="exception-end" required></label>
+            <label>Descrição <input type="text" id="exception-label" maxlength="120" required></label>
+            <button type="submit" class="secondary-action">Guardar no calendário</button>
+          </form>
+          <p id="calendar-feedback" role="status"></p>
+          <ul id="calendar-exceptions"></ul>
         </section>
       </section>
 
@@ -335,6 +390,19 @@
     </div>
 
     <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
-    <script src="./script.js"></script>
+    <dialog id="move-shift" aria-labelledby="move-shift-title">
+      <form method="dialog">
+        <h2 id="move-shift-title">Mover turno</h2>
+        <label>Turno de destino
+          <select id="move-shift-destination"></select>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" class="secondary-action" value="cancel">Cancelar</button>
+          <button type="submit" class="primary-action" value="move">Mover</button>
+        </div>
+      </form>
+    </dialog>
+    <section id="schedule-print" aria-label="Escala para impressão"></section>
+    <script type="module" src="./script.js"></script>
   </body>
 </html>

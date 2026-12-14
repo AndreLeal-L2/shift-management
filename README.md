@@ -1,150 +1,79 @@
 # Relleno Shifts
 
-Relleno Shifts is a web application for managing work schedules in a simple, visual, and fast way. The tool helps a store or operations team turn availability, roles, weekly workloads, and operating rules into a weekly schedule ready to use.
+[![CI](https://github.com/AndreLeal-L2/shift-management/actions/workflows/ci.yml/badge.svg)](https://github.com/AndreLeal-L2/shift-management/actions/workflows/ci.yml)
+![Node.js 24](https://img.shields.io/badge/Node.js-24-215732)
+![JavaScript](https://img.shields.io/badge/JavaScript-native_modules-222222)
+![Supabase](https://img.shields.io/badge/Supabase-Auth%20%2B%20Postgres-13734a)
+![Vitest and Playwright](https://img.shields.io/badge/Tests-Vitest%20%2B%20Playwright-28445f)
 
-Instead of building schedules manually in scattered spreadsheets, Relleno Shifts centralizes the team, calculates shift suggestions, and allows the schedule to be adjusted after it is generated.
+Relleno Shifts helps restaurant teams plan weekly shifts around employee availability, store demand, holidays, absences and working-hour limits. Managers can edit, export and publish a schedule. Employees can see their own published shifts and mark new publications as read.
 
-## Contents
+[Open the public demo](https://andreleal-l2.github.io/shift-management/) to try the app with fictional employee and sales records.
 
-- [What It Solves](#what-it-solves)
-- [Features](#features)
-- [How It Works](#how-it-works)
-- [Access](#access)
-- [Technologies](#technologies)
-- [Development](#development)
-- [Scripts](#scripts)
-- [Deploy](#deploy)
-- [Environment Variables](#environment-variables)
-- [API](#api)
-- [Database](#database)
+![Weekly schedule with fictional demo data](docs/screenshots/demo-planning.png)
 
-## What It Solves
+[View the fictional team screenshot](docs/screenshots/demo-team.png)
 
-- Reduces the time spent building weekly schedules.
-- Avoids assigning employees outside their availability.
-- Helps balance hours across the team.
-- Quickly shows where people are missing by shift.
-- Allows the schedule to adapt to the expected sales volume.
-- Works well on desktop and mobile.
+## Try it locally
 
-## Features
+Use Node.js 24 and run `npm ci`. To try the app without an account or database, run `npm run demo:local` and open [the fictional demo](http://localhost:4173/?demo=1). Demo data lives in the current tab.
 
-- Employee management with name, roles, and weekly target hours.
-- Support for more than one role per employee, such as `Kitchen`, `Cashier`, and `Floor`.
-- Weekly availability by day and shift.
-- Specific availability times, including multiple intervals on the same day.
-- Automatic generation of the best possible schedule based on the defined rules.
-- Manual editing of times after the schedule is generated.
-- Configurable store rules, including opening time, closing time, and required people per shift.
-- Sales history and forecast by day.
-- Dashboard with coverage, active team, open slots, and hours by role.
-- Responsive interface for viewing and adjusting schedules on mobile.
+For an authenticated environment:
 
-## How It Works
+1. Set up a Supabase project and follow the [database and account setup](docs/deployment.md).
+2. Copy `.env.example` to `.env.local` and provide the project's URL, publishable key, and a server-only key. Keep the key and any credentials outside Git.
+3. Run `npm run dev:local` and open [localhost:3000](http://localhost:3000). Sign in with a Supabase Auth account assigned to an establishment.
 
-1. Management adds employees and defines roles, weekly target hours, and availability.
-2. The store configures operating rules, such as opening time, closing time, and shift requirements.
-3. The system combines availability, weekly workloads, and the week's needs.
-4. The suggested schedule is generated automatically.
-5. Management can edit clock-in and clock-out times directly in the schedule.
+## Architecture
 
-## Access
-
-Sign in with the administrator email and password configured on the server.
-
-Employees and sales history are stored in Supabase through the `/api` functions. Any device logged in as the administrator sees the same team, the same history, and the same operational base.
-
-## Technologies
-
-- HTML, CSS, and JavaScript without a frontend framework.
-- Vercel for hosting and serverless functions in `/api`.
-- Supabase as the remote database for employees and sales history.
-- Lucide Icons for interface iconography.
-
-## Development
-
-Requirements:
-
-- Node.js 24.
-- npm.
-
-Install dependencies:
-
-```bash
-npm ci
+```mermaid
+flowchart LR
+  Manager["Manager"] --> Browser["Browser · HTML, CSS, JS modules"]
+  Employee["Employee"] --> Browser
+  Browser --> Engine["Shared scheduling and conflict checks"]
+  Browser <-->|"Same-origin API and HttpOnly cookies"| API["Vercel Functions"]
+  API <-->|"Password authentication and sessions"| Auth["Supabase Auth"]
+  API <-->|"User JWT and RLS"| DB["PostgreSQL · establishment data"]
+  API -->|"Server-only RPC"| Limits["Persistent login limits"]
+  Demo["Public demo · fictional data only"] --> Engine
 ```
 
-Validate syntax:
+The scheduler is a pure JavaScript module shared by the browser and the API. The browser proposes the plan and the API rechecks availability, rest and hours before writing a publication. Access to employee work data is enforced by PostgreSQL RLS.
 
-```bash
-npm run check
+The code uses native JavaScript modules with runtime validation because the existing frontend has no bundler. TypeScript remains an option for shared domain types and API clients once the interfaces settle. The [OpenAPI document](docs/openapi.yaml) defines the HTTP contract.
+
+## Data model
+
+```mermaid
+erDiagram
+  AUTH_USERS ||--o{ ESTABLISHMENT_MEMBERSHIPS : joins
+  ESTABLISHMENTS ||--o{ ESTABLISHMENT_MEMBERSHIPS : grants
+  ESTABLISHMENTS ||--o{ EMPLOYEES : employs
+  EMPLOYEES o|--o| ESTABLISHMENT_MEMBERSHIPS : links
+  ESTABLISHMENTS ||--o{ SALES_HISTORY : records
+  ESTABLISHMENTS ||--o{ CALENDAR_EXCEPTIONS : schedules
+  EMPLOYEES o|--o{ CALENDAR_EXCEPTIONS : applies_to
+  ESTABLISHMENTS ||--o{ SCHEDULE_PUBLICATIONS : publishes
+  SCHEDULE_PUBLICATIONS ||--o{ PUBLISHED_SHIFTS : contains
+  EMPLOYEES o|--o{ PUBLISHED_SHIFTS : works
+  SCHEDULE_PUBLICATIONS ||--o{ SCHEDULE_RECEIPTS : acknowledged
+  AUTH_USERS ||--o{ SCHEDULE_RECEIPTS : reads
 ```
 
-Copy `.env.example` to `.env.local` and complete the development settings described in [Environment Variables](#environment-variables). Then start the local server:
+The legacy `owner_id` columns retain their stored values and now reference establishment IDs. Schedule versions preserve the assigned employee name at publication time.
 
-```bash
-npm run dev:local
-```
+## Quality checks
 
-Open `http://localhost:3000` after startup. The local Vercel server also serves the functions in `/api`.
-
-## Scripts
-
-| Command | Description |
+| Command | Purpose |
 | --- | --- |
-| `npm run dev:local` | Starts Vercel locally without linking to a deployed project. |
-| `npm run check` | Validates the syntax of the main JavaScript files. |
-| `npm run audit` | Runs a dependency audit without development dependencies. |
+| `npm run check` | Run ESLint and check formatting on modules, tests and tooling |
+| `npm test` | Run scheduling and HTTP integration tests with Vitest |
+| `npm run test:e2e` | Test the fictional demo in Chromium with Playwright |
+| `npm run audit` | Audit production dependencies |
+| `node scripts/benchmark.mjs` | Measure schedule-generation latency for synthetic teams |
 
-## Deploy
+Install Chromium with `npx playwright install chromium` before running the browser tests. GitHub Actions also applies the migrations to PostgreSQL 17 and checks establishment permissions and login limits.
 
-The project is configured for Vercel.
+## Deployment and changes
 
-```bash
-npx vercel deploy --prod
-```
-
-In the Vercel dashboard, use:
-
-- Framework preset: `Other`
-- Build command: `echo 'No build needed'`
-- Output directory: `./`
-
-## Environment Variables
-
-Use `.env.example` as the list of settings. Set them in `.env.local` for development and in the matching Vercel environment before deploying.
-
-| Variable | Value |
-| --- | --- |
-| `SUPABASE_URL` | URL of the Supabase project for this environment. |
-| `SUPABASE_SECRET_KEY` or `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase key. Either variable is sufficient. |
-| `ADMIN_EMAIL` | Email address used to sign in. |
-| `ADMIN_PASSWORD` | Unique password for the administrator. Replace any password previously committed to the repository. |
-| `ADMIN_SESSION_SECRET` | Separate random secret used to sign sessions. Generate it with `openssl rand -hex 32`. Changing it signs out existing sessions. |
-| `ADMIN_OWNER_ID` | Optional UUID used to look up existing records. Keep the existing value when upgrading. |
-
-Store the Supabase key, password and session secret only in server environment settings or the ignored `.env.local` file.
-
-On the first login after an older version, the app tries to automatically migrate employees and sales history that still exist in the browser's `localStorage` to the remote database.
-
-## API
-
-The serverless functions are in `/api`:
-
-| Endpoint | Use |
-| --- | --- |
-| `/api/auth` | Administrative login. |
-| `/api/employees` | Read and write employees. |
-| `/api/sales` | Read and write sales history/forecast. |
-
-The front end does not save employees or sales directly in the browser. `localStorage` is used only to migrate legacy data created before remote persistence.
-
-## Database
-
-For a new Supabase database, apply `schema.sql`.
-
-For an existing database with older policies, apply `supabase-security-migration.sql` in the Supabase SQL Editor.
-
-## Product Note
-
-The goal of Relleno Shifts is to be an operational tool: open, adjust, and decide quickly. The interface prioritizes clear reading, manual control when needed, and a weekly schedule that the team can understand without additional explanation.
+See the [deployment and migration guide](docs/deployment.md), [changelog](CHANGELOG.md) and [MIT license](LICENSE). Third-party branding and assets retain their respective rights.

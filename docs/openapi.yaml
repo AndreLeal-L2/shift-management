@@ -1,0 +1,331 @@
+openapi: 3.1.0
+info:
+  title: Relleno Shifts API
+  version: 1.1.0
+  description: Browser-facing scheduling API. Writes require JSON and reject origins other than the application origin.
+servers:
+  - url: /api
+security:
+  - sessionCookie: []
+paths:
+  /auth:
+    get:
+      operationId: getSession
+      summary: Read the current session and establishment memberships
+      security: []
+      responses:
+        '200':
+          description: Session state and, when available, user and establishment membership data
+    post:
+      operationId: signIn
+      summary: Sign in with Supabase Auth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+                password: { type: string, maxLength: 256 }
+      responses:
+        '200':
+          description: Signed in. Secure, HttpOnly access and refresh cookies are set.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Login rate limit reached
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: refreshSession
+      summary: Renew the session using its refresh cookie
+      security:
+        - refreshCookie: []
+      responses:
+        '200':
+          description: Refreshed session and memberships
+        '401':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: signOut
+      summary: Revoke the current Supabase session and clear cookies
+      responses:
+        '204':
+          description: Signed out
+  /employees:
+    parameters:
+      - $ref: '#/components/parameters/Establishment'
+    get:
+      operationId: listEmployees
+      summary: List employees as a manager
+      responses:
+        '200':
+          description: Visible employees within the selected establishment
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Employee' } }
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createEmployee
+      summary: Add an employee
+      requestBody:
+        $ref: '#/components/requestBodies/Employee'
+      responses:
+        '201':
+          description: Employee created
+        '400':
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: updateEmployee
+      summary: Update an employee by including their ID in the body
+      requestBody:
+        $ref: '#/components/requestBodies/Employee'
+      responses:
+        '200':
+          description: Employee updated
+        '404':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteEmployee
+      summary: Remove an employee from the selected establishment
+      parameters:
+        - $ref: '#/components/parameters/RecordId'
+      responses:
+        '204':
+          description: Employee removed or already absent
+  /sales:
+    parameters:
+      - $ref: '#/components/parameters/Establishment'
+    get:
+      operationId: listSales
+      summary: List up to 52 weekly sales records as a manager
+      responses:
+        '200':
+          description: Records ordered newest first, with id, recorded_at and sales
+    post:
+      operationId: createSales
+      summary: Save a sales record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sales]
+              properties:
+                sales:
+                  type: object
+                  required: [seg, ter, qua, qui, sex, sab, dom]
+                  additionalProperties: false
+                  properties:
+                    seg: { type: number, minimum: 0, maximum: 1000000 }
+                    ter: { type: number, minimum: 0, maximum: 1000000 }
+                    qua: { type: number, minimum: 0, maximum: 1000000 }
+                    qui: { type: number, minimum: 0, maximum: 1000000 }
+                    sex: { type: number, minimum: 0, maximum: 1000000 }
+                    sab: { type: number, minimum: 0, maximum: 1000000 }
+                    dom: { type: number, minimum: 0, maximum: 1000000 }
+                  minProperties: 7
+                  maxProperties: 7
+      responses:
+        '201':
+          description: Sales record created
+        '400':
+          $ref: '#/components/responses/Error'
+  /calendar:
+    parameters:
+      - $ref: '#/components/parameters/Establishment'
+    get:
+      operationId: listCalendarExceptions
+      summary: List vacations, absences and holidays as a manager
+      responses:
+        '200':
+          description: Calendar exceptions ordered by start date
+    post:
+      operationId: createCalendarException
+      summary: Register a holiday, vacation or absence
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, startsOn, endsOn, label]
+              properties:
+                kind: { enum: [holiday, vacation, absence] }
+                startsOn: { type: string, format: date }
+                endsOn: { type: string, format: date }
+                employeeId: { type: string, format: uuid, description: Required for vacation and absence }
+                label: { type: string, minLength: 1, maxLength: 120 }
+      responses:
+        '201':
+          description: Calendar exception created
+        '400':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteCalendarException
+      summary: Remove a calendar exception
+      parameters:
+        - $ref: '#/components/parameters/RecordId'
+      responses:
+        '204':
+          description: Calendar exception removed or already absent
+  /schedules:
+    parameters:
+      - $ref: '#/components/parameters/Establishment'
+    get:
+      operationId: getPublishedSchedule
+      summary: Read one week and its publication history
+      description: Managers can optionally request a previous version. Employees receive only their own shifts.
+      parameters:
+        - in: query
+          name: week
+          required: true
+          schema: { type: string, format: date, description: Monday of the requested week }
+        - in: query
+          name: id
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Publication, visible shifts, manager history and notification state
+    post:
+      operationId: publishSchedule
+      summary: Validate and publish a new schedule revision as a manager
+      requestBody:
+        $ref: '#/components/requestBodies/Publication'
+      responses:
+        '201':
+          description: Publication created
+        '422':
+          description: One or more availability, working-hour or rest conflicts
+    put:
+      operationId: acknowledgeSchedule
+      summary: Mark a schedule notice as read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publicationId]
+              properties:
+                publicationId: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Notice recorded as read
+  /export:
+    parameters:
+      - $ref: '#/components/parameters/Establishment'
+    post:
+      operationId: exportExcel
+      summary: Export a draft schedule to XLSX as a manager
+      requestBody:
+        $ref: '#/components/requestBodies/Publication'
+      responses:
+        '200':
+          description: Excel workbook
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-relleno_access
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-relleno_refresh
+  parameters:
+    Establishment:
+      in: header
+      name: X-Establishment-Id
+      description: Must match an authorized membership. If omitted, the API chooses the first eligible membership.
+      schema: { type: string, format: uuid }
+    RecordId:
+      in: query
+      name: id
+      required: true
+      schema: { type: string, format: uuid }
+  requestBodies:
+    Employee:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Employee' }
+    Publication:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Publication' }
+  responses:
+    Error:
+      description: The request was rejected
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    Employee:
+      type: object
+      required: [name, role]
+      anyOf:
+        - required: [maxHours]
+        - required: [max_hours]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 2, maxLength: 80 }
+        role: { type: string, minLength: 2, maxLength: 160 }
+        maxHours: { type: integer, minimum: 1, maximum: 60 }
+        max_hours: { type: integer, minimum: 1, maximum: 60 }
+        availability:
+          type: object
+          description: Keys seg through dom. Each day accepts a list of shift names or a custom availability record.
+    Publication:
+      type: object
+      required: [weekStart, rules, shifts]
+      properties:
+        weekStart: { type: string, format: date, description: Monday of the scheduled week }
+        language: { enum: [pt, en], description: Optional workbook locale }
+        rules:
+          type: object
+          required: [openTime, closeTime, minRestHours, maxShiftHours, maxWeeklyHours]
+          properties:
+            openTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+            closeTime: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+            minRestHours: { type: integer, minimum: 1, maximum: 24 }
+            maxShiftHours: { type: integer, minimum: 1, maximum: 16 }
+            maxWeeklyHours: { type: integer, minimum: 1, maximum: 60 }
+        shifts:
+          type: array
+          maxItems: 500
+          items:
+            type: object
+            required: [employeeId, day, shift, start, end]
+            properties:
+              employeeId: { type: string, format: uuid }
+              day: { type: integer, minimum: 0, maximum: 6, description: Monday is zero }
+              shift: { enum: [day, night] }
+              start: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }
+              end: { type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }

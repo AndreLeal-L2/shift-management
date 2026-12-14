@@ -1,68 +1,83 @@
+const { ApiError, handleRoute, readJson } = require("./_http");
 const {
-  ADMIN_AUTH_CONFIGURED,
-  ADMIN_EMAIL,
-  ADMIN_PASSWORD,
-  applySecurityHeaders,
-  assertMethod,
-  assertSameOrigin,
-  clearSessionCookie,
-  createAdminSessionToken,
-  getSessionToken,
-  isValidAdminSession,
-  readJson,
-  sendError,
-  setSessionCookie,
+  ACCESS_COOKIE,
+  REFRESH_COOKIE,
+  clearSession,
+  consumeLoginAttempt,
+  currentSession,
+  getMemberships,
+  publicClient,
+  readCookie,
+  serviceClient,
+  setSession,
 } = require("./_security");
+const { validateLogin } = require("./_validation");
 
-module.exports = async (req, res) => {
-  applySecurityHeaders(req, res, ["GET", "POST", "DELETE"]);
-  if (!assertMethod(req, res, ["GET", "POST", "DELETE"])) return;
-  if (!assertSameOrigin(req, res)) return;
+async function describeSession(user, supabase) {
+  const establishments = await getMemberships({ user, supabase });
+  return {
+    authenticated: establishments.length > 0,
+    user: { id: user.id, email: user.email },
+    establishments,
+  };
+}
 
-  try {
-    if (req.method === "GET") {
-      const token = getSessionToken(req);
-      if (!token || !isValidAdminSession(token)) {
-        return res.status(200).json({ authenticated: false });
-      }
-      return res.status(200).json({
-        authenticated: true,
-        user: {
-          id: "admin",
-          email: ADMIN_EMAIL,
-        },
-      });
-    }
+async function refreshSession(req) {
+  const refreshToken = readCookie(req, REFRESH_COOKIE);
+  if (!refreshToken) return null;
+  const { data, error } = await publicClient().auth.refreshSession({ refresh_token: refreshToken });
+  if (error?.status >= 500 || (error && !error.status))
+    throw new ApiError(503, "Authentication service is unavailable");
+  return error ? null : data.session;
+}
 
-    if (req.method === "DELETE") {
-      clearSessionCookie(res);
-      return res.status(204).end();
-    }
-
-    if (!ADMIN_AUTH_CONFIGURED) {
-      return res.status(503).json({ error: "O acesso de administrador não está configurado no servidor." });
-    }
-
-    const { email, password } = await readJson(req);
-    const cleanEmail = String(email || "").trim().toLowerCase();
-    const cleanPassword = String(password || "");
-
-    if (!cleanEmail || !cleanPassword || cleanEmail.length > 254 || cleanPassword.length > 256) {
-      return res.status(400).json({ error: "Invalid credentials" });
-    }
-
-    if (cleanEmail !== ADMIN_EMAIL || cleanPassword !== ADMIN_PASSWORD) {
-      return res.status(401).json({ error: "Invalid credentials" });
-    }
-
-    setSessionCookie(res, createAdminSessionToken(60 * 60 * 8), 60 * 60 * 8);
-    return res.status(200).json({
-      user: {
-        id: "admin",
-        email: ADMIN_EMAIL,
-      },
-    });
-  } catch (error) {
-    return sendError(res, error);
+async function authorizeSession(res, session) {
+  const result = await describeSession(session.user, publicClient(session.access_token));
+  if (!result.authenticated) {
+    await serviceClient().auth.admin.signOut(session.access_token, "local");
+    clearSession(res);
+    throw new ApiError(403, "No establishment access");
   }
-};
+  setSession(res, session);
+  return res.status(200).json(result);
+}
+
+module.exports = handleRoute(["GET", "POST", "PUT", "DELETE"], async (req, res) => {
+  if (req.method === "GET") {
+    const session = await currentSession(req);
+    return res
+      .status(200)
+      .json(session ? await describeSession(session.user, session.supabase) : { authenticated: false });
+  }
+  if (req.method === "PUT") {
+    const session = await refreshSession(req);
+    if (session) return authorizeSession(res, session);
+    clearSession(res);
+    return res.status(401).json({ error: "Authentication required" });
+  }
+  if (req.method === "DELETE") {
+    clearSession(res);
+    const token = readCookie(req, ACCESS_COOKIE) || (await refreshSession(req))?.access_token;
+    if (token) {
+      const { error } = await serviceClient().auth.admin.signOut(token, "local");
+      if (error?.status >= 500 || (error && !error.status))
+        throw new ApiError(503, "Authentication service is unavailable");
+    }
+    return res.status(204).end();
+  }
+  const credentials = validateLogin(await readJson(req));
+  const retryAfter = await consumeLoginAttempt(req, credentials.email);
+  if (retryAfter > 0) {
+    res.setHeader("Retry-After", String(retryAfter));
+    throw new ApiError(429, "Too many sign-in attempts");
+  }
+  const { data, error } = await publicClient().auth.signInWithPassword(credentials);
+  if (error?.status === 429) {
+    res.setHeader("Retry-After", "60");
+    throw new ApiError(429, "Too many sign-in attempts");
+  }
+  if (error?.status >= 500 || (error && !error.status))
+    throw new ApiError(503, "Authentication service is unavailable");
+  if (error || !data.session) throw new ApiError(401, "Invalid credentials");
+  return authorizeSession(res, data.session);
+});

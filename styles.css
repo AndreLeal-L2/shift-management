@@ -1890,3 +1890,238 @@ input:focus, select:focus {
     height: 15px;
   }
 }
+
+#employee-portal,
+body.employee-view .stage,
+body.employee-view .dock,
+body.employee-view .page-section {
+  display: none;
+}
+
+body.employee-view #employee-portal {
+  display: block;
+}
+
+#establishment-select {
+  display: block;
+  max-width: 100%;
+}
+
+#app-status:empty {
+  display: none;
+}
+
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+#schedule-print {
+  display: none;
+}
+
+#schedule-history table,
+#employee-portal table,
+#schedule-print table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+#schedule-history :is(th, td),
+#employee-portal :is(th, td),
+#schedule-print :is(th, td) {
+  padding: 0.55rem 0.7rem;
+  text-align: left;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  body > :not(#schedule-print) {
+    display: none !important;
+  }
+
+  #schedule-print {
+    display: block;
+    color: #172229;
+    background: white;
+    font: 10pt/1.35 Arial, sans-serif;
+  }
+
+  #schedule-print thead {
+    display: table-header-group;
+  }
+
+  #schedule-print tr {
+    break-inside: avoid;
+  }
+
+  #schedule-print td {
+    border-bottom: 1px solid #d5dadf;
+  }
+}
+
+[hidden] {
+  display: none !important;
+}
+
+#demo-banner {
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f5f2;
+  --panel: #fff;
+  --panel-strong: #fff;
+  --line: #c8d3cd;
+  --soft: #293d34;
+  --muted: #41554b;
+  --white: #13231b;
+  --mint: #126943;
+  --amber: #794a00;
+  --red: #ab2d30;
+  --ink: #fff;
+}
+
+html[data-theme="light"] body {
+  background: var(--bg);
+}
+
+html[data-theme="light"] :is(.panel, .day-column, .dock, .login-card, .team-card, .person-chip, .shift, .view-mode-toggle) {
+  background: var(--panel);
+  color: var(--white);
+  border-color: var(--line);
+}
+
+html[data-theme="light"] :is(input, select, .secondary-action, .icon-btn) {
+  background: #fff;
+  color: var(--white);
+  border-color: var(--line);
+}
+
+html[data-theme="light"] :is(.hero-logo-container, .login-brand) {
+  background: #23332c;
+  border-radius: 0.5rem;
+  padding: 0.6rem;
+}
+
+.topbar {
+  flex-wrap: wrap;
+  gap: 0.8rem;
+}
+
+.auxiliary-controls {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  align-items: end;
+}
+
+#employee-portal {
+  margin: 1rem 0;
+  overflow-x: auto;
+}
+
+.topbar > label,
+.auxiliary-controls > label,
+.schedule-actions-bar > label {
+  width: auto;
+  flex: 0 1 auto;
+}
+
+.auxiliary-controls select,
+.topbar > label select {
+  min-width: 7rem;
+}
+
+.stage {
+  min-height: auto;
+  padding: clamp(24px, 5vw, 56px) 0;
+  margin-bottom: 0;
+}
+
+.hero-copy h1 {
+  font-size: clamp(2.2rem, 5vw, 4.5rem);
+}
+
+.hero-copy p:last-child {
+  margin: 0.8rem auto 0;
+}
+
+html[data-theme="light"] .dock a:not(.active) {
+  color: #293d34;
+}
+
+html[data-theme="light"] .dock a.active {
+  color: #fff;
+  background: #24543b;
+}
+
+@media (min-width: 761px) {
+  .dock {
+    top: 12px;
+    bottom: auto;
+    margin: 0 auto 2.5rem;
+    box-shadow: 0 8px 26px rgb(0 0 0 / 15%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .page-section {
+    animation: none;
+  }
+}
+
+html[data-theme="light"] :is(.role-badge, .chip-role) {
+  color: #233e32;
+  background: #e5eee7;
+  border-color: #9db8a7;
+}
+
+.drag-shift {
+  cursor: grab;
+}
+
+#move-shift {
+  max-width: min(440px, 94vw);
+  background: var(--panel-strong);
+  border: 1px solid var(--line);
+  padding: 1.5rem;
+  color: var(--white);
+}
+
+#move-shift h2 {
+  font-size: 1.4rem;
+  margin-bottom: 1rem;
+}
+
+.drag-shift {
+  flex: 0 0 26px;
+  width: 26px;
+  min-height: 26px;
+  padding: 0;
+}
+
+.chip-roles {
+  justify-content: flex-start;
+}
+
+.chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-theme="light"] :is(.chip-name, .chip-hours-badge, .person-chip.missing) {
+  color: var(--white);
+}

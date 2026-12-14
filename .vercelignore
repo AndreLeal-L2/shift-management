@@ -1,0 +1,15 @@
+.env
+.env.*
+.github/
+docs/
+node_modules/
+public-demo/
+scripts/
+supabase/
+tests/
+test-results/
+playwright-report/
+schema.sql
+supabase-security-migration.sql
+README.md
+CHANGELOG.md

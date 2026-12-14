@@ -4,16 +4,28 @@
   "description": "Employee scheduling system",
   "scripts": {
     "dev:local": "node --env-file-if-exists=.env.local ./node_modules/vercel/dist/vc.js dev --local",
-    "check": "node --check script.js && node --check api/auth.js && node --check api/employees.js && node --check api/sales.js && node --check api/_security.js",
-    "audit": "npm audit --omit=dev"
+    "check": "npm run lint && npm run format:check",
+    "audit": "npm audit --omit=dev",
+    "lint": "eslint .",
+    "format:check": "prettier --check 'api/*.js' 'frontend/*.mjs' 'shared/*.{mjs,cjs}' 'tests/**/*.mjs' 'scripts/*.mjs' '*.config.mjs'",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "demo:local": "node scripts/serve-demo.mjs"
   },
   "engines": {
     "node": "24.x"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.39.0"
+    "@supabase/supabase-js": "^2.39.0",
+    "fflate": "^0.8.4"
   },
   "devDependencies": {
-    "vercel": "^69.1.0"
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3",
+    "vercel": "^69.1.0",
+    "vitest": "^5.1.2"
   }
 }

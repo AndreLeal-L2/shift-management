@@ -9,3 +9,8 @@ node_modules
 *.jpeg
 *.webp
 *.gif
+supabase/.temp/
+test-results/
+playwright-report/
+public-demo/
+!docs/screenshots/demo-*.png

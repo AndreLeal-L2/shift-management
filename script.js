@@ -1,3 +1,8 @@
+import { initializePreferences, translate as t } from "./frontend/locale.mjs";
+import { renderCalendar, shiftTable, showPublishedSchedules } from "./frontend/planning.mjs";
+import { calendarBlocks, generateWeeklySchedule, scheduleConflicts, weekMonday } from "./shared/scheduling.mjs";
+import { apiFetch as sessionFetch, demoMode, fetchSession } from "./frontend/session.mjs";
+
 const weekDays = [
   { key: "seg", label: "Segunda", sales: 0 },
   { key: "ter", label: "Terça", sales: 0 },
@@ -12,7 +17,9 @@ let employees = [];
 let salesHistory = [];
 let currentSchedule = null;
 const assignedHours = new Map();
-const API_BASE = "/api";
+let activeEstablishment = null;
+let establishments = [];
+let calendarExceptions = [];
 const LOCAL_EMPLOYEES_KEY = "rellenoShiftsEmployees";
 const LOCAL_SALES_KEY = "rellenoShiftsSalesHistory";
 const LOCAL_MIGRATION_KEY = "rellenoShiftsRemoteMigrationDone";
@@ -20,7 +27,6 @@ const MIN_ASSIGNABLE_HOURS = 0.5;
 const memoryStore = {};
 
 // State for active page, view mode and selected day
-let currentPage = "escala";
 let currentViewMode = window.innerWidth <= 760 ? "daily" : "weekly";
 let selectedDayKey = "seg";
 
@@ -66,41 +72,65 @@ function escapeHtml(value) {
     .replaceAll("'", "&#39;");
 }
 
-async function isLoggedIn() {
+function apiFetch(endpoint, options) {
+  return sessionFetch(endpoint, options, activeEstablishment?.id);
+}
+
+function showSession(session) {
+  establishments = session?.establishments || [];
+  const previous = activeEstablishment?.id;
+  activeEstablishment = establishments.find(({ id }) => id === previous)
+    || establishments.find(({ role }) => role === "manager")
+    || establishments[0]
+    || null;
+
+  const select = document.querySelector("#establishment-select");
+  select.replaceChildren(...establishments.map(({ id, name }) => new Option(name, id)));
+  if (activeEstablishment) select.value = activeEstablishment.id;
+
+  document.body.classList.toggle("locked", !activeEstablishment);
+  document.body.classList.toggle("employee-view", activeEstablishment?.role === "employee");
+  return Boolean(activeEstablishment);
+}
+
+function clearEstablishmentData() {
+  employees = [];
+  salesHistory = [];
+  currentSchedule = null;
+  calendarExceptions = [];
+  assignedHours.clear();
+  weekDays.forEach((day) => { day.sales = 0; });
+  renderTeam();
+  renderSales();
+  generateSchedule();
+}
+
+async function loadEstablishment({ migrate = false } = {}) {
+  clearEstablishmentData();
+  if (!activeEstablishment) return;
+
+  const status = document.querySelector("#app-status");
+  status.textContent = t("A carregar o estabelecimento…");
   try {
-    const response = await fetch(`${API_BASE}/auth`, {
-      method: "GET",
-      credentials: "same-origin",
-      headers: { Accept: "application/json" },
-    });
-    if (!response.ok) return false;
-    const data = await response.json().catch(() => ({}));
-    return data.authenticated === true;
-  } catch (_) {
-    return false;
+    if (activeEstablishment.role === "employee") {
+      await loadPublications();
+      return;
+    }
+    if (migrate && !demoMode && establishments.length === 1) await migrateLocalDataToServer();
+    await loadEmployees();
+    await loadCalendar();
+    await loadSalesHistory();
+    await loadPublications();
+  } finally {
+    status.textContent = "";
   }
-}
-
-async function updateAuthView() {
-  const loggedIn = await isLoggedIn();
-  document.body.classList.toggle("locked", !loggedIn);
-  return loggedIn;
-}
-
-async function apiFetch(endpoint, options = {}) {
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    ...(options.headers || {}),
-  };
-  return fetch(`${API_BASE}${endpoint}`, { ...options, credentials: "same-origin", headers });
 }
 
 function readLocalJson(key, fallback) {
   try {
     const raw = readStorageValue(key);
     return raw ? JSON.parse(raw) : fallback;
-  } catch (_) {
+  } catch {
     return fallback;
   }
 }
@@ -114,7 +144,7 @@ function readStorageValue(key) {
     if (typeof window !== "undefined" && window.localStorage) {
       return window.localStorage.getItem(key);
     }
-  } catch (_) {}
+  } catch {}
 
   return null;
 }
@@ -126,7 +156,7 @@ function writeStorageValue(key, value) {
     if (typeof window !== "undefined" && window.localStorage) {
       window.localStorage.setItem(key, value);
     }
-  } catch (_) {}
+  } catch {}
 }
 
 function localId() {
@@ -142,7 +172,7 @@ async function readApiError(response) {
     if (typeof body?.error === "string") return body.error;
     if (body?.error?.message) return body.error.message;
     return JSON.stringify(body);
-  } catch (_) {
+  } catch {
     return response.statusText || "Erro desconhecido";
   }
 }
@@ -163,7 +193,6 @@ function switchPage(pageId) {
   const validPages = ["escala", "equipa", "regras", "vendas", "estatisticas"];
   if (!validPages.includes(targetPage)) return;
 
-  currentPage = targetPage;
 
   // Toggle page section visibility
   document.querySelectorAll(".page-section").forEach((sec) => {
@@ -174,6 +203,8 @@ function switchPage(pageId) {
   document.querySelectorAll(".dock-item").forEach((item) => {
     const isTarget = item.dataset.page === targetPage;
     item.classList.toggle("active", isTarget);
+    if (isTarget) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
   });
 
   // Smooth scroll to top of page section
@@ -189,31 +220,50 @@ function switchPage(pageId) {
 async function handleLogin(event) {
   event.preventDefault();
   const email = document.querySelector("#login-email").value.trim().toLowerCase();
-  const password = document.querySelector("#login-password").value;
+  const password = document.querySelector("#login-password");
   const error = document.querySelector("#login-error");
-
-  const response = await apiFetch("/auth", {
-    method: "POST",
-    body: JSON.stringify({ email, password }),
-  });
-
-  if (!response.ok) {
-    error.textContent = response.status >= 500
-      ? "O serviço de autenticação está indisponível. Contacte o administrador."
-      : "Email ou palavra-passe inválidos.";
-    return;
-  }
-
+  const button = event.currentTarget.querySelector("button[type=submit]");
+  button.disabled = true;
   error.textContent = "";
-  await updateAuthView();
-  await migrateLocalDataToServer();
-  await loadEmployees();
-  await loadSalesHistory();
+  try {
+    const response = await apiFetch("/auth", {
+      method: "POST",
+      body: JSON.stringify({ email, password: password.value }),
+    });
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get("Retry-After")) || 60;
+      error.textContent = `Demasiadas tentativas. Tente novamente dentro de ${Math.ceil(seconds / 60)} min.`;
+      return;
+    }
+    if (response.status === 403) {
+      error.textContent = t("A sua conta ainda não tem acesso a um estabelecimento.");
+      return;
+    }
+    if (!response.ok) {
+      error.textContent = response.status >= 500
+        ? t("O serviço de autenticação está indisponível. Tente novamente mais tarde.")
+        : t("Email ou palavra-passe inválidos.");
+      return;
+    }
+    password.value = "";
+    if (showSession(await response.json())) await loadEstablishment({ migrate: true });
+  } catch {
+    error.textContent = t("Não foi possível contactar o servidor. Verifique a ligação.");
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function logout() {
-  await apiFetch("/auth", { method: "DELETE" });
-  await updateAuthView();
+  const error = document.querySelector("#login-error");
+  try {
+    const response = await apiFetch("/auth", { method: "DELETE" });
+    showSession(null);
+    clearEstablishmentData();
+    error.textContent = response.ok ? "" : "Não foi possível confirmar o fim da sessão. Feche este separador.";
+  } catch {
+    document.querySelector("#app-status").textContent = "Não foi possível terminar a sessão. Tente novamente.";
+  }
 }
 
 function demandLabel(value) {
@@ -377,13 +427,6 @@ function employeeScheduleKey(employee) {
   return String(employee?.id || employee?.name || "");
 }
 
-function isSameEmployee(a, b) {
-  const aId = a?.id ? String(a.id) : "";
-  const bId = b?.id ? String(b.id) : "";
-  if (aId && bId) return aId === bId;
-  return String(a?.name || "") === String(b?.name || "");
-}
-
 function getWeeklyHoursTarget(employee) {
   return Math.max(0, Number(employee?.maxHours || 0));
 }
@@ -416,12 +459,8 @@ function getRemainingWeeklyHours(employee, hoursMap = assignedHours) {
   return Math.max(0, getWeeklyHoursTarget(employee) - getAssignedHoursFor(employee, hoursMap));
 }
 
-function isEmployeeAssignedInDay(schedule, dayKey, employee) {
-  return [...schedule[dayKey].day, ...schedule[dayKey].night].some((person) => isSameEmployee(person, employee));
-}
-
 function formatHours(hours) {
-  return `${roundHours(hours).toLocaleString("pt-PT", { maximumFractionDigits: 1 })}h`;
+  return `${roundHours(hours).toLocaleString(document.documentElement.lang, { maximumFractionDigits: 1 })}h`;
 }
 
 function createShiftAssignment(employee, dayKey, shift, openTime, closeTime, hoursMap = assignedHours) {
@@ -445,18 +484,6 @@ function createShiftAssignment(employee, dayKey, shift, openTime, closeTime, hou
     assignedStart,
     assignedEnd
   };
-}
-
-function assignEmployeeToShift(schedule, employee, dayKey, shift, openTime, closeTime, hoursMap = assignedHours) {
-  if (!isEmployeeAvailable(employee, dayKey, shift, openTime, closeTime)) return false;
-  if (isEmployeeAssignedInDay(schedule, dayKey, employee)) return false;
-
-  const assignment = createShiftAssignment(employee, dayKey, shift, openTime, closeTime, hoursMap);
-  if (!assignment) return false;
-
-  schedule[dayKey][shift].push(assignment);
-  addAssignedHoursFor(employee, assignment.assignedDuration, hoursMap);
-  return true;
 }
 
 function getShiftDuration(shift, openTime, closeTime) {
@@ -722,7 +749,7 @@ function renderSales() {
       <strong class="demand">${demandLabel(day.sales)}</strong>
       <small class="sale-hint">${
         suggestions
-          ? `Sugestão pelo histórico: ${suggestions[day.key].toLocaleString("pt-PT")}€`
+          ? `Sugestão pelo histórico: ${suggestions[day.key].toLocaleString(document.documentElement.lang)}€`
           : "Registe uma semana completa para ativar sugestão"
       }</small>
     `;
@@ -838,7 +865,7 @@ function renderMatrixGrid(currentAvailability = {}) {
             ${intervals.map((interval, index) => `
               <div class="availability-interval-row">
                 <input type="time" name="avail-start-${day.key}" value="${escapeHtml(interval.start)}">
-                <span>até</span>
+                <span>${t("até")}</span>
                 <input type="time" name="avail-end-${day.key}" value="${escapeHtml(interval.end)}">
                 <button class="icon-btn remove-interval" type="button" data-remove-interval="${day.key}" aria-label="Remover horário" ${index === 0 ? "disabled" : ""}>
                   <i data-lucide="trash-2"></i>
@@ -876,7 +903,7 @@ function renderMatrixGrid(currentAvailability = {}) {
       row.className = "availability-interval-row";
       row.innerHTML = `
         <input type="time" name="avail-start-${dayKey}" value="${escapeHtml(nightStart)}">
-        <span>até</span>
+        <span>${t("até")}</span>
         <input type="time" name="avail-end-${dayKey}" value="${escapeHtml(nightEnd)}">
         <button class="icon-btn remove-interval" type="button" data-remove-interval="${dayKey}" aria-label="Remover horário">
           <i data-lucide="trash-2"></i>
@@ -1045,7 +1072,7 @@ function renderTeam() {
       .map((day) => {
         const tagText = formatAvailabilityTag(employee.availability?.[day.key]);
         if (!tagText) return "";
-        return `<span>${escapeHtml(day.label.slice(0, 3))}: ${tagText}</span>`;
+        return `<span>${escapeHtml(t(day.label).slice(0, 3))}: ${tagText}</span>`;
       })
       .filter(Boolean)
       .join("");
@@ -1155,416 +1182,12 @@ function clearSchedule() {
 
   const coverageStatusEl = document.querySelector("#coverage-status");
   if (coverageStatusEl) {
-    coverageStatusEl.textContent = "Escala limpa";
+    coverageStatusEl.textContent = t("Escala limpa");
     coverageStatusEl.className = "status-badge";
   }
 
   updateScheduleAlert(null, [], []);
   assignedHours.clear();
-}
-
-// ============================================
-// CONFIGURAÇÃO E PESOS DO ALGORITMO
-// ============================================
-const SCHEDULE_WEIGHTS = {
-  coverage: 100,           // Cobertura mínima
-  filledSlots: 50,         // Vagas preenchidas
-  fairness: 30,            // Equilíbrio de horas
-  dailyCoverage: 25,       // Cobertura diária de 8h
-  rarity: 20,              // Preservar colaboradores raros
-  weeklyDeficit: 260,      // Prioridade para cumprir carga semanal
-  unassignedEmployee: 120, // Prioridade para quem ainda não entrou na escala
-  unfilledSlots: -100,     // Penalização por vagas vazias
-  unmetWeeklyHours: -180,  // Penalização por horas semanais em falta
-  employeeOverload: -50,   // Penalização por excesso de horas
-  unnecessaryMove: -10     // Penalização por movimentos desnecessários
-};
-
-const MAX_OPTIMIZATION_ITERATIONS = 50;
-
-// ============================================
-// FUNÇÕES AUXILIARES DE VALIDAÇÃO
-// ============================================
-function validateConfiguration(employees, baseDayRequired, baseNightRequired) {
-  const errors = [];
-
-  if (!employees || employees.length === 0) {
-    errors.push("Nenhum colaborador disponível");
-  }
-
-  if (baseDayRequired < 1 || baseNightRequired < 1) {
-    errors.push("Requisito mínimo deve ser pelo menos 1 pessoa por turno");
-  }
-
-  employees.forEach(emp => {
-    if (getWeeklyHoursTarget(emp) <= 0) {
-      errors.push(`Colaborador ${emp.name} tem horas semanais inválidas: ${emp.maxHours}`);
-    }
-  });
-
-  return { valid: errors.length === 0, errors };
-}
-
-// ============================================
-// FUNÇÕES AUXILIARES DE ÍNDICES
-// ============================================
-function buildAvailabilityIndex(employees, openTime, closeTime) {
-  const index = {};
-
-  employees.forEach(emp => {
-    index[emp.name] = {
-      day: isEmployeeAvailable(emp, "seg", "day", openTime, closeTime) ||
-            isEmployeeAvailable(emp, "ter", "day", openTime, closeTime) ||
-            isEmployeeAvailable(emp, "qua", "day", openTime, closeTime) ||
-            isEmployeeAvailable(emp, "qui", "day", openTime, closeTime) ||
-            isEmployeeAvailable(emp, "sex", "day", openTime, closeTime) ||
-            isEmployeeAvailable(emp, "sab", "day", openTime, closeTime) ||
-            isEmployeeAvailable(emp, "dom", "day", openTime, closeTime),
-      night: isEmployeeAvailable(emp, "seg", "night", openTime, closeTime) ||
-             isEmployeeAvailable(emp, "ter", "night", openTime, closeTime) ||
-             isEmployeeAvailable(emp, "qua", "night", openTime, closeTime) ||
-             isEmployeeAvailable(emp, "qui", "night", openTime, closeTime) ||
-             isEmployeeAvailable(emp, "sex", "night", openTime, closeTime) ||
-             isEmployeeAvailable(emp, "sab", "night", openTime, closeTime) ||
-             isEmployeeAvailable(emp, "dom", "night", openTime, closeTime)
-    };
-  });
-
-  return index;
-}
-
-function buildShiftCandidates(employees, openTime, closeTime) {
-  const candidates = {};
-
-  weekDays.forEach(day => {
-    candidates[day.key] = {
-      day: employees.filter(emp => isEmployeeAvailable(emp, day.key, "day", openTime, closeTime)),
-      night: employees.filter(emp => isEmployeeAvailable(emp, day.key, "night", openTime, closeTime))
-    };
-  });
-
-  return candidates;
-}
-
-function calculateEmployeeRarity(shiftCandidates) {
-  const rarity = {};
-
-  Object.keys(shiftCandidates).forEach(dayKey => {
-    shiftCandidates[dayKey].day.forEach(emp => {
-      const key = employeeScheduleKey(emp);
-      rarity[key] = (rarity[key] || 0) + 1;
-    });
-    shiftCandidates[dayKey].night.forEach(emp => {
-      const key = employeeScheduleKey(emp);
-      rarity[key] = (rarity[key] || 0) + 1;
-    });
-  });
-
-  // Inverter: menor número = mais raro
-  Object.keys(rarity).forEach(name => {
-    rarity[name] = 1 / rarity[name];
-  });
-
-  return rarity;
-}
-
-function calculateShiftDifficulty(shiftCandidates, employeeRarity, assignedHours) {
-  const difficulty = {};
-
-  Object.keys(shiftCandidates).forEach(dayKey => {
-    const dayCandidates = shiftCandidates[dayKey].day;
-    const nightCandidates = shiftCandidates[dayKey].night;
-
-    // Calcular dificuldade baseada em:
-    // - Número de candidatos
-    // - Raridade média dos candidatos
-    // - Horas disponíveis dos candidatos
-
-    const dayScore = calculateShiftScore(dayCandidates, employeeRarity, assignedHours);
-    const nightScore = calculateShiftScore(nightCandidates, employeeRarity, assignedHours);
-
-    difficulty[`${dayKey}_day`] = dayScore;
-    difficulty[`${dayKey}_night`] = nightScore;
-  });
-
-  return difficulty;
-}
-
-function calculateShiftScore(candidates, employeeRarity, assignedHours) {
-  if (candidates.length === 0) return Infinity;
-
-  let totalAvailableHours = 0;
-  let totalRarity = 0;
-
-  candidates.forEach(emp => {
-    const currentHours = getAssignedHoursFor(emp, assignedHours);
-    const availableHours = Math.max(0, getWeeklyHoursTarget(emp) - currentHours);
-    totalAvailableHours += availableHours;
-    totalRarity += employeeRarity[employeeScheduleKey(emp)] || 0;
-  });
-
-  const avgAvailableHours = totalAvailableHours / candidates.length;
-  const avgRarity = totalRarity / candidates.length;
-
-  // Menor score = mais difícil
-  return (candidates.length * 0.5) + (avgAvailableHours * 0.3) + (avgRarity * 0.2);
-}
-
-// ============================================
-// SISTEMA DE PONTUAÇÃO
-// ============================================
-function calculateRelativeDeficit(assigned, required) {
-  if (required === 0) return 0;
-  return (required - assigned) / required;
-}
-
-function calculateShiftNeedScore(dayKey, shift, schedule, baseDayRequired, baseNightRequired, shiftCandidates, assignedHours) {
-  const currentAssigned = schedule[dayKey][shift].length;
-  const required = shift === "day" ? baseDayRequired : baseNightRequired;
-  const relativeDeficit = calculateRelativeDeficit(currentAssigned, required);
-
-  // Mais défice = maior necessidade
-  let needScore = relativeDeficit * 100;
-
-  // Considerar número de candidatos disponíveis
-  const candidates = shiftCandidates[dayKey][shift];
-  const candidateCount = candidates.length;
-
-  // Menos candidatos = maior necessidade (turno mais difícil)
-  if (candidateCount > 0) {
-    needScore += (1 / candidateCount) * 50;
-  } else {
-    needScore += 1000; // Prioridade máxima se não há candidatos
-  }
-
-  // Considerar horas disponíveis dos candidatos
-  let totalAvailableHours = 0;
-  candidates.forEach(emp => {
-    const currentHours = getAssignedHoursFor(emp, assignedHours);
-    totalAvailableHours += Math.max(0, getWeeklyHoursTarget(emp) - currentHours);
-  });
-
-  if (candidateCount > 0) {
-    const avgAvailableHours = totalAvailableHours / candidateCount;
-    // Menos horas disponíveis = maior necessidade
-    needScore += (1 / (avgAvailableHours + 1)) * 20;
-  }
-
-  return needScore;
-}
-
-function calculateFutureImpact(employee, dayKey, shift, shiftCandidates, assignedHours, openTime, closeTime) {
-  // Calcular quantos turnos alternativos este colaborador pode preencher
-  let alternativeShifts = 0;
-
-  weekDays.forEach(day => {
-    // Verificar se pode trabalhar em outros turnos além do atual
-    if (day.key !== dayKey) {
-      const dayAvailable = isEmployeeAvailable(employee, day.key, "day", openTime, closeTime);
-      const nightAvailable = isEmployeeAvailable(employee, day.key, "night", openTime, closeTime);
-
-      if (dayAvailable) alternativeShifts++;
-      if (nightAvailable) alternativeShifts++;
-    }
-  });
-
-  // Menos alternativas = maior impacto futuro (mais crítico)
-  // Se só pode trabalhar neste turno, impacto é máximo
-  if (alternativeShifts === 0) return 100;
-
-  // Se tem muitas alternativas, impacto é menor
-  return 1 / alternativeShifts;
-}
-
-function calculateAssignmentScore(employee, dayKey, shift, schedule, assignedHours, employeeRarity, shiftDifficulty, shiftNeedScore, shiftCandidates, openTime, closeTime) {
-  const targetHours = getWeeklyHoursTarget(employee);
-  const currentHours = getAssignedHoursFor(employee, assignedHours);
-  const remainingHours = Math.max(0, targetHours - currentHours);
-  if (targetHours <= 0 || remainingHours < MIN_ASSIGNABLE_HOURS) return -Infinity;
-
-  const hoursPercentage = currentHours / targetHours;
-
-  let score = 0;
-
-  // Peso: necessidade do turno (prioridade máxima)
-  score += shiftNeedScore * 2;
-
-  // Peso: disponibilidade de horas
-  score += (remainingHours / targetHours) * SCHEDULE_WEIGHTS.coverage;
-
-  // Peso: equilíbrio (preferir quem tem menos % de horas usadas)
-  score += (1 - hoursPercentage) * SCHEDULE_WEIGHTS.fairness;
-
-  // Peso: cumprimento obrigatório da carga semanal
-  score += (remainingHours / targetHours) * SCHEDULE_WEIGHTS.weeklyDeficit;
-  if (currentHours < MIN_ASSIGNABLE_HOURS) {
-    score += SCHEDULE_WEIGHTS.unassignedEmployee;
-  }
-
-  // Peso: raridade (ligeira penalização para preservar alternativas)
-  const rarity = employeeRarity[employeeScheduleKey(employee)] || 0;
-  score -= rarity * SCHEDULE_WEIGHTS.rarity * 0.5;
-
-  // Peso: impacto futuro (mantido baixo para não deixar cargas por cumprir)
-  const futureImpact = calculateFutureImpact(employee, dayKey, shift, shiftCandidates, assignedHours, openTime, closeTime);
-  score -= futureImpact * SCHEDULE_WEIGHTS.rarity * 0.25;
-
-  // Peso: dificuldade do turno
-  const shiftKey = `${dayKey}_${shift}`;
-  const difficulty = shiftDifficulty[shiftKey] || 0;
-  score += (1 / (difficulty + 1)) * 10;
-
-  return score;
-}
-
-// ============================================
-// AVALIAÇÃO GLOBAL DA ESCALA
-// ============================================
-function evaluateSchedule(schedule, baseDayRequired, baseNightRequired, openTime, closeTime) {
-  let score = 0;
-  let totalSlots = 0;
-  let filledSlots = 0;
-  let emptyShifts = 0;
-  let totalHours = 0;
-  const employeeHours = {};
-  const dayCoverage = {};
-
-  weekDays.forEach(day => {
-    const dayShift = schedule[day.key].day;
-    const nightShift = schedule[day.key].night;
-
-    totalSlots += baseDayRequired + baseNightRequired;
-    filledSlots += dayShift.length + nightShift.length;
-
-    if (dayShift.length === 0) emptyShifts++;
-    if (nightShift.length === 0) emptyShifts++;
-
-    // Calcular cobertura por dia
-    const dayCoverageRatio = dayShift.length / baseDayRequired;
-    const nightCoverageRatio = nightShift.length / baseNightRequired;
-    dayCoverage[day.key] = {
-      day: dayCoverageRatio,
-      night: nightCoverageRatio,
-      total: (dayShift.length + nightShift.length) / (baseDayRequired + baseNightRequired)
-    };
-
-    // Calcular horas por colaborador
-    [...dayShift, ...nightShift].forEach(person => {
-      const hours = person.assignedDuration || 7;
-      const key = employeeScheduleKey(person);
-      totalHours += hours;
-      employeeHours[key] = (employeeHours[key] || 0) + hours;
-    });
-  });
-
-  // Pontuação por cobertura
-  const coveragePercentage = (filledSlots / totalSlots) * 100;
-  score += coveragePercentage * SCHEDULE_WEIGHTS.coverage;
-
-  // Penalização por vagas vazias
-  const unfilledSlots = totalSlots - filledSlots;
-  score += unfilledSlots * SCHEDULE_WEIGHTS.unfilledSlots;
-
-  // NOVA: Penalização por desequilíbrio entre dias
-  const coverageValues = Object.values(dayCoverage).map(d => d.total);
-  if (coverageValues.length > 0) {
-    const avgCoverage = coverageValues.reduce((sum, v) => sum + v, 0) / coverageValues.length;
-    const variance = coverageValues.reduce((sum, v) => sum + Math.pow(v - avgCoverage, 2), 0) / coverageValues.length;
-    const stdDev = Math.sqrt(variance);
-    // Penalização forte por desequilíbrio entre dias
-    score -= stdDev * SCHEDULE_WEIGHTS.fairness * 5;
-  }
-
-  // Pontuação por equilíbrio de horas dos colaboradores
-  const hoursArray = employees.map((employee) => employeeHours[employeeScheduleKey(employee)] || 0);
-  if (hoursArray.length > 0) {
-    const avgHours = totalHours / hoursArray.length;
-    const variance = hoursArray.reduce((sum, h) => sum + Math.pow(h - avgHours, 2), 0) / hoursArray.length;
-    score -= Math.sqrt(variance) * SCHEDULE_WEIGHTS.fairness;
-  }
-
-  const weeklyGaps = getWeeklyLoadGaps(schedule, employees);
-  const missingWeeklyHours = weeklyGaps.reduce((sum, item) => sum + item.missing, 0);
-  score += missingWeeklyHours * SCHEDULE_WEIGHTS.unmetWeeklyHours;
-  score -= weeklyGaps.filter((item) => item.assigned < MIN_ASSIGNABLE_HOURS).length * SCHEDULE_WEIGHTS.unassignedEmployee;
-
-  // Penalização por turnos sem cobertura
-  score += emptyShifts * SCHEDULE_WEIGHTS.unfilledSlots * 2;
-
-  return { score, coveragePercentage, filledSlots, totalSlots, emptyShifts, totalHours, employeeHours, dayCoverage };
-}
-
-// ============================================
-// CLONAGEM DE ESTADO
-// ============================================
-function cloneSchedule(schedule) {
-  const cloned = {};
-  Object.keys(schedule).forEach(dayKey => {
-    cloned[dayKey] = {
-      day: schedule[dayKey].day.map(p => ({ ...p })),
-      night: schedule[dayKey].night.map(p => ({ ...p }))
-    };
-  });
-  return cloned;
-}
-
-function cloneAssignedHours(assignedHours) {
-  const cloned = new Map();
-  assignedHours.forEach((value, key) => {
-    cloned.set(key, value);
-  });
-  return cloned;
-}
-
-// ============================================
-// VALIDAÇÃO DE INTEGRIDADE
-// ============================================
-function validateScheduleIntegrity(schedule, assignedHours, employees, openTime, closeTime) {
-  const errors = [];
-  const warnings = [];
-
-  // Verificar duplicações no mesmo dia
-  weekDays.forEach(day => {
-    const dayShift = schedule[day.key].day;
-    const nightShift = schedule[day.key].night;
-    const allKeys = [...dayShift, ...nightShift].map((person) => employeeScheduleKey(person));
-
-    const duplicates = allKeys.filter((key, index) => allKeys.indexOf(key) !== index);
-    if (duplicates.length > 0) {
-      const names = duplicates
-        .map((key) => [...dayShift, ...nightShift].find((person) => employeeScheduleKey(person) === key)?.name || key)
-        .join(", ");
-      errors.push(`${day.label}: Colaborador duplicado no mesmo dia: ${names}`);
-    }
-  });
-
-  // Verificar consistência de horas
-  const calculatedHours = {};
-  const employeeNames = {};
-  weekDays.forEach(day => {
-    [...schedule[day.key].day, ...schedule[day.key].night].forEach(person => {
-      const key = employeeScheduleKey(person);
-      employeeNames[key] = person.name;
-      calculatedHours[key] = (calculatedHours[key] || 0) + (person.assignedDuration || 7);
-    });
-  });
-
-  Object.keys(calculatedHours).forEach(key => {
-    const assigned = assignedHours.get(key) || 0;
-    if (Math.abs(calculatedHours[key] - assigned) > 0.1) {
-      errors.push(`Inconsistência de horas para ${employeeNames[key] || key}: escala=${calculatedHours[key]}, assignedHours=${assigned}`);
-    }
-  });
-
-  // Verificar horas semanais
-  Object.keys(calculatedHours).forEach(key => {
-    const emp = employees.find((employee) => employeeScheduleKey(employee) === key);
-    if (emp && calculatedHours[key] > getWeeklyHoursTarget(emp) + 0.1) {
-      errors.push(`${emp.name} excede horas semanais: ${calculatedHours[key]} > ${getWeeklyHoursTarget(emp)}`);
-    }
-  });
-
-  return { valid: errors.length === 0, errors, warnings };
 }
 
 function durationBetweenTimes(start, end) {
@@ -1587,365 +1210,215 @@ function recalculateAssignedHoursFromSchedule(schedule) {
 // ============================================
 // FUNÇÃO PRINCIPAL DE GERAÇÃO DE ESCALA (REFATORADA)
 // ============================================
-function generateSchedule() {
-  const grid = document.querySelector("#schedule-grid");
-  if (!grid) return;
+function schedulingRules() {
+  const required = getScheduleRequirements();
+  const week = document.querySelector("#schedule-week").value || initialWeek();
+  return {
+    openTime: document.querySelector("#open-time").value || "08:30",
+    closeTime: document.querySelector("#close-time").value || "23:00",
+    minRestHours: Number(document.querySelector("#min-rest").value || 11),
+    maxWeeklyHours: Number(document.querySelector("#max-weekly").value || 48),
+    maxShiftHours: Number(document.querySelector("#max-shift").value || 8),
+    required,
+    ...calendarBlocks(week, calendarExceptions),
+  };
+}
 
-  const openTimeInput = document.querySelector("#open-time");
-  const closeTimeInput = document.querySelector("#close-time");
-  const dayReqInput = document.querySelector("#day-required");
-  const nightReqInput = document.querySelector("#night-required");
+function initialWeek() {
+  const today = new Date();
+  const iso = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, "0"), String(today.getDate()).padStart(2, "0")].join("-");
+  return weekMonday(iso);
+}
 
-  const openTime = openTimeInput?.value || "08:30";
-  const closeTime = closeTimeInput?.value || "23:00";
-  const baseDayRequired = Number(dayReqInput?.value || 3);
-  const baseNightRequired = Number(nightReqInput?.value || 3);
+async function loadPublications(version) {
+  if (!activeEstablishment) return;
+  const { id, role } = activeEstablishment;
+  const week = document.querySelector(role === "manager" ? "#schedule-week" : "#employee-week").value;
+  const root = document.querySelector(role === "manager" ? "#schedule-history" : "#employee-schedule-status");
+  const parameters = new URLSearchParams({ week });
+  if (version) parameters.set("id", version);
+  try {
+    const response = await apiFetch("/schedules?" + parameters);
+    if (!response.ok) throw new Error(await readApiError(response));
+    const publication = await response.json();
+    if (activeEstablishment?.id !== id) return;
+    showPublishedSchedules(publication, root, week, role, {
+      showVersion: loadPublications,
+      acknowledge: async (publicationId) => {
+        try {
+          const receipt = await apiFetch("/schedules", { method: "PUT", body: JSON.stringify({ publicationId }) });
+          if (!receipt.ok) throw new Error(await readApiError(receipt));
+          await loadPublications();
+        } catch {
+          document.querySelector("#app-status").textContent = t("Não foi possível marcar a escala como lida.");
+        }
+      },
+    });
+  } catch {
+    if (activeEstablishment?.id === id) root.textContent = t("Não foi possível carregar as escalas publicadas.");
+  }
+}
 
-  assignedHours.clear();
-  grid.innerHTML = "";
-  grid.className = `schedule-grid mode-${currentViewMode}`;
+function printSchedule() {
+  if (!currentSchedule) return;
+  const week = document.querySelector("#schedule-week").value;
+  const names = new Map(employees.map(({ id, name }) => [id, name]));
+  const shifts = scheduleRows().map((row) => ({
+    employee_name: names.get(row.employeeId) || "",
+    day_index: row.day, slot: row.shift, starts_at: row.start, ends_at: row.end,
+  }));
+  const title = document.createElement("h1");
+  title.textContent = `${activeEstablishment.name} · ${week}`;
+  document.querySelector("#schedule-print").replaceChildren(title, shiftTable(shifts, week, true));
+  window.print();
+}
 
-  const daysToRender = currentViewMode === "daily"
-    ? weekDays.filter(d => d.key === selectedDayKey)
-    : weekDays;
+async function exportSchedule(event) {
+  if (!currentSchedule) return;
+  const button = event.currentTarget;
+  const weekStart = document.querySelector("#schedule-week").value;
+  const status = document.querySelector("#schedule-feedback");
+  button.disabled = true;
+  try {
+    const response = await apiFetch("/export", {
+      method: "POST",
+      body: JSON.stringify({ weekStart, shifts: scheduleRows(), rules: schedulingRules(),
+        language: document.documentElement.lang === "en" ? "en" : "pt" }),
+    });
+    if (!response.ok) throw new Error(await readApiError(response));
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `schedule-${weekStart}.xlsx`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    status.textContent = t("Não foi possível exportar a escala.");
+  } finally {
+    button.disabled = false;
+  }
+}
 
-  // PASSO 1: Validar configurações
-  const configValidation = validateConfiguration(employees, baseDayRequired, baseNightRequired);
-  if (!configValidation.valid) {
-    grid.innerHTML = `
-      <div class="empty-state schedule-empty">
-        <i data-lucide="users"></i>
-        <p>Adicione colaboradores para gerar a escala.</p>
-      </div>
-    `;
-    const coverageStatusEl = document.querySelector("#coverage-status");
-    if (coverageStatusEl) {
-      coverageStatusEl.textContent = "Sem colaboradores";
-      coverageStatusEl.className = "status-badge warning";
-    }
-    updateScheduleAlert(null, [], []);
-    if (window.lucide) window.lucide.createIcons();
+async function publishSchedule(event) {
+  const status = document.querySelector("#schedule-feedback");
+  const button = event.currentTarget;
+  const weekStart = document.querySelector("#schedule-week").value;
+  if (!currentSchedule) {
+    status.textContent = "Gere uma escala antes de publicar.";
     return;
   }
-
-  // PASSO 2: Construir índices
-  const shiftCandidates = buildShiftCandidates(employees, openTime, closeTime);
-  const employeeRarity = calculateEmployeeRarity(shiftCandidates);
-  const shiftDifficulty = calculateShiftDifficulty(shiftCandidates, employeeRarity, assignedHours);
-
-  // PASSO 3: Criar estrutura da escala
-  const schedule = {};
-  weekDays.forEach(day => {
-    schedule[day.key] = { day: [], night: [] };
-  });
-
-  // PASSO 4: Atribuir cobertura mínima (1 pessoa por turno) com ordem dinâmica
-  // Em vez de ordenar por dificuldade estática, recalculamos necessidade dinamicamente
-  let shiftsNeedingCoverage = [];
-  weekDays.forEach(day => {
-    shiftsNeedingCoverage.push({ dayKey: day.key, shift: "day" });
-    shiftsNeedingCoverage.push({ dayKey: day.key, shift: "night" });
-  });
-
-  while (shiftsNeedingCoverage.length > 0) {
-    // Recalcular necessidade de cada turno
-    shiftsNeedingCoverage = shiftsNeedingCoverage.map(({ dayKey, shift }) => ({
-      dayKey,
-      shift,
-      needScore: calculateShiftNeedScore(dayKey, shift, schedule, baseDayRequired, baseNightRequired, shiftCandidates, assignedHours)
-    }));
-
-    // Ordenar por necessidade (maior necessidade primeiro)
-    shiftsNeedingCoverage.sort((a, b) => b.needScore - a.needScore);
-
-    // Processar o turno mais necessário
-    const { dayKey, shift } = shiftsNeedingCoverage.shift();
-
-    if (schedule[dayKey][shift].length > 0) continue; // Já tem alguém
-
-    const candidates = shiftCandidates[dayKey][shift];
-    const shiftNeedScore = calculateShiftNeedScore(dayKey, shift, schedule, baseDayRequired, baseNightRequired, shiftCandidates, assignedHours);
-    const scoredCandidates = candidates
-      .map((emp) => ({
-        emp,
-        score: calculateAssignmentScore(emp, dayKey, shift, schedule, assignedHours, employeeRarity, shiftDifficulty, shiftNeedScore, shiftCandidates, openTime, closeTime)
-      }))
-      .filter((candidate) => Number.isFinite(candidate.score))
-      .sort((a, b) => b.score - a.score);
-
-    for (const { emp } of scoredCandidates) {
-      if (assignEmployeeToShift(schedule, emp, dayKey, shift, openTime, closeTime)) {
-        break;
-      }
-    }
+  const shifts = scheduleRows();
+  const rules = schedulingRules();
+  if (scheduleConflicts(shifts, employees, rules).length) {
+    status.textContent = "Resolva os conflitos de disponibilidade, descanso ou horas antes de publicar.";
+    return;
   }
+  button.disabled = true;
+  status.textContent = t("A publicar a escala…");
+  try {
+    const response = await apiFetch("/schedules", { method: "POST", body: JSON.stringify({ weekStart, shifts, rules }) });
+    if (!response.ok) {
+      status.textContent = response.status === 422
+        ? "A escala tem conflitos. Atualize os dados e reveja os turnos."
+        : t("Não foi possível publicar esta escala.");
+      return;
+    }
+    status.textContent = t("Escala publicada. Os colaboradores podem consultá-la na área individual.");
+    await loadPublications();
+  } catch {
+    status.textContent = t("Não foi possível contactar o servidor.");
+  } finally {
+    button.disabled = false;
+  }
+}
 
-  // PASSO 5: Preencher vagas restantes com ordem dinâmica baseada em necessidade
-  const blockedSlots = new Set();
-  while (true) {
-    // Calcular necessidade de todos os turnos
-    let allShifts = [];
-    weekDays.forEach(day => {
-      const dayRequired = baseDayRequired;
-      const nightRequired = baseNightRequired;
-      const currentDayCount = schedule[day.key].day.length;
-      const currentNightCount = schedule[day.key].night.length;
-
-      if (currentDayCount < dayRequired && !blockedSlots.has(`${day.key}:day:${currentDayCount}`)) {
-        allShifts.push({ dayKey: day.key, shift: "day" });
-      }
-      if (currentNightCount < nightRequired && !blockedSlots.has(`${day.key}:night:${currentNightCount}`)) {
-        allShifts.push({ dayKey: day.key, shift: "night" });
+async function loadCalendar() {
+  const status = document.querySelector("#calendar-feedback");
+  const root = document.querySelector("#calendar-exceptions");
+  const select = document.querySelector("#exception-employee");
+  const id = activeEstablishment?.id;
+  select.replaceChildren(...employees.map(({ id, name }) => new Option(name, id)));
+  try {
+    const response = await apiFetch("/calendar");
+    if (!response.ok) throw new Error(await readApiError(response));
+    const exceptions = await response.json();
+    if (activeEstablishment?.id !== id) return;
+    calendarExceptions = exceptions;
+    renderCalendar(exceptions, employees, root, async (id, label) => {
+      if (!confirm(`Remover «${label}» do calendário?`)) return;
+      try {
+        const removal = await apiFetch("/calendar?id=" + encodeURIComponent(id), { method: "DELETE" });
+        if (!removal.ok) throw new Error(await readApiError(removal));
+        await loadCalendar();
+        refreshScheduleConflicts();
+      } catch {
+        status.textContent = "Não foi possível remover este registo.";
       }
     });
-
-    // Recalcular necessidade e ordenar
-    allShifts = allShifts.map(({ dayKey, shift }) => ({
-      dayKey,
-      shift,
-      needScore: calculateShiftNeedScore(dayKey, shift, schedule, baseDayRequired, baseNightRequired, shiftCandidates, assignedHours)
-    })).sort((a, b) => b.needScore - a.needScore);
-
-    if (allShifts.length === 0) break; // Não há mais vagas para preencher
-
-    // Processar o turno mais necessário
-    const { dayKey, shift } = allShifts[0];
-    const required = shift === "day" ? baseDayRequired : baseNightRequired;
-    const currentCount = schedule[dayKey][shift].length;
-
-    if (currentCount >= required) {
-      continue;
-    }
-
-    const candidates = shiftCandidates[dayKey][shift];
-    const shiftNeedScore = calculateShiftNeedScore(dayKey, shift, schedule, baseDayRequired, baseNightRequired, shiftCandidates, assignedHours);
-
-    const scoredCandidates = candidates
-      .map(emp => ({
-        emp,
-        score: calculateAssignmentScore(emp, dayKey, shift, schedule, assignedHours, employeeRarity, shiftDifficulty, shiftNeedScore, shiftCandidates, openTime, closeTime)
-      }))
-      .filter((candidate) => Number.isFinite(candidate.score))
-      .sort((a, b) => b.score - a.score);
-
-    let assignedThisRound = false;
-    for (const { emp } of scoredCandidates) {
-      if (assignEmployeeToShift(schedule, emp, dayKey, shift, openTime, closeTime)) {
-        assignedThisRound = true;
-        break;
-      }
-    }
-
-    if (!assignedThisRound) {
-      blockedSlots.add(`${dayKey}:${shift}:${currentCount}`);
-    }
+  } catch {
+    status.textContent = t("Não foi possível carregar o calendário.");
   }
+}
 
-  // PASSO 6: Completar a carga semanal obrigatória, mesmo que gere sobrecobertura.
-  let weeklyLoadGuard = 0;
-  const maxWeeklyLoadAttempts = Math.max(1, employees.length * weekDays.length * 2);
-  while (weeklyLoadGuard < maxWeeklyLoadAttempts) {
-    weeklyLoadGuard++;
-
-    const underTargetEmployees = employees
-      .filter((employee) => getRemainingWeeklyHours(employee) >= MIN_ASSIGNABLE_HOURS)
-      .sort((a, b) => {
-        const remainingA = getRemainingWeeklyHours(a);
-        const remainingB = getRemainingWeeklyHours(b);
-        const ratioA = remainingA / Math.max(1, getWeeklyHoursTarget(a));
-        const ratioB = remainingB / Math.max(1, getWeeklyHoursTarget(b));
-        if (ratioA !== ratioB) return ratioB - ratioA;
-        return remainingB - remainingA;
-      });
-
-    if (underTargetEmployees.length === 0) break;
-
-    let assignedExtraShift = false;
-    for (const employee of underTargetEmployees) {
-      const candidateShifts = [];
-
-      weekDays.forEach((day) => {
-        ["day", "night"].forEach((shift) => {
-          if (!isEmployeeAvailable(employee, day.key, shift, openTime, closeTime)) return;
-          if (isEmployeeAssignedInDay(schedule, day.key, employee)) return;
-
-          const assignment = createShiftAssignment(employee, day.key, shift, openTime, closeTime);
-          if (!assignment) return;
-
-          const required = shift === "day" ? baseDayRequired : baseNightRequired;
-          const currentCount = schedule[day.key][shift].length;
-          candidateShifts.push({
-            dayKey: day.key,
-            shift,
-            duration: assignment.assignedDuration,
-            extraLoad: Math.max(0, currentCount - required),
-            needScore: calculateShiftNeedScore(day.key, shift, schedule, baseDayRequired, baseNightRequired, shiftCandidates, assignedHours)
-          });
-        });
-      });
-
-      candidateShifts.sort((a, b) => {
-        if (a.extraLoad !== b.extraLoad) return a.extraLoad - b.extraLoad;
-        if (a.duration !== b.duration) return b.duration - a.duration;
-        return b.needScore - a.needScore;
-      });
-
-      for (const candidate of candidateShifts) {
-        if (assignEmployeeToShift(schedule, employee, candidate.dayKey, candidate.shift, openTime, closeTime)) {
-          assignedExtraShift = true;
-          break;
-        }
-      }
-
-      if (assignedExtraShift) break;
-    }
-
-    if (!assignedExtraShift) break;
+async function saveCalendarException(event) {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("button");
+  const status = document.querySelector("#calendar-feedback");
+  const body = {
+    employeeId: document.querySelector("#exception-employee").value,
+    kind: document.querySelector("#exception-kind").value,
+    startsOn: document.querySelector("#exception-start").value,
+    endsOn: document.querySelector("#exception-end").value,
+    label: document.querySelector("#exception-label").value,
+  };
+  button.disabled = true;
+  try {
+    const response = await apiFetch("/calendar", { method: "POST", body: JSON.stringify(body) });
+    if (!response.ok) throw new Error(await readApiError(response));
+    await loadCalendar();
+    refreshScheduleConflicts();
+    status.textContent = t("Registo guardado.");
+  } catch {
+    status.textContent = t("Não foi possível guardar. Confirme o colaborador e as datas.");
+  } finally {
+    button.disabled = false;
   }
+}
 
-  // PASSO 7: Otimização controlada (com limite de iterações)
-  let iteration = 0;
-  let improved = true;
-  while (improved && iteration < MAX_OPTIMIZATION_ITERATIONS) {
-    improved = false;
-    iteration++;
+function refreshScheduleConflicts() {
+  const feedback = document.querySelector("#schedule-feedback");
+  const conflicts = currentSchedule ? scheduleConflicts(scheduleRows(), employees, schedulingRules()) : [];
+  const labels = {
+    availability: "fora da disponibilidade",
+    duration: "duração inválida",
+    rest: "descanso insuficiente",
+    weekly: "limite semanal excedido",
+    employee: "colaborador indisponível",
+  };
+  feedback.textContent = conflicts.slice(0, 4).map(({ row, code }) => {
+    const name = employees.find(({ id }) => id === row.employeeId)?.name || "Colaborador";
+    return `${name} · ${weekDays[row.day].label}: ${labels[code]}.`;
+  }).join(" ");
+}
 
-    const currentScore = evaluateSchedule(schedule, baseDayRequired, baseNightRequired, openTime, closeTime);
+function scheduleRows(schedule = currentSchedule) {
+  if (!schedule) return [];
+  return weekDays.flatMap(({ key }, day) => ["day", "night"].flatMap((shift) =>
+    schedule[key][shift].map((person) => ({
+      employeeId: String(person.id), day, shift, start: person.assignedStart, end: person.assignedEnd,
+    })),
+  ));
+}
 
-    // Tentar balancear turnos com excesso para turnos com déficit
-    weekDays.forEach(day => {
-      const dayShift = schedule[day.key].day;
-      const nightShift = schedule[day.key].night;
-
-      if (dayShift.length >= 3 || nightShift.length >= 3) {
-        for (const targetDay of weekDays) {
-          if (targetDay.key === day.key) continue;
-
-          const targetDayShift = schedule[targetDay.key].day;
-          const targetNightShift = schedule[targetDay.key].night;
-
-          // Balancear dia
-          if (dayShift.length >= 3 && targetDayShift.length === 1) {
-            for (const person of dayShift) {
-              const isAvailable = isEmployeeAvailable(person, targetDay.key, "day", openTime, closeTime);
-              const alreadyInTarget = targetDayShift.some(p => isSameEmployee(p, person));
-
-              if (isAvailable && !alreadyInTarget) {
-                const candidateSchedule = cloneSchedule(schedule);
-                const candidateHours = cloneAssignedHours(assignedHours);
-
-                // Simular movimento
-                const idx = candidateSchedule[day.key].day.findIndex(p => isSameEmployee(p, person));
-                if (idx !== -1) {
-                  candidateSchedule[day.key].day.splice(idx, 1);
-                  addAssignedHoursFor(person, -person.assignedDuration, candidateHours);
-
-                  const candidateAssignment = createShiftAssignment(person, targetDay.key, "day", openTime, closeTime, candidateHours);
-                  if (candidateAssignment) {
-                    candidateSchedule[targetDay.key].day.push(candidateAssignment);
-                    addAssignedHoursFor(person, candidateAssignment.assignedDuration, candidateHours);
-
-                    // Avaliar nova escala
-                    const newScore = evaluateSchedule(candidateSchedule, baseDayRequired, baseNightRequired, openTime, closeTime);
-                    if (newScore.score > currentScore.score) {
-                      schedule[day.key].day.splice(idx, 1);
-                      addAssignedHoursFor(person, -person.assignedDuration);
-                      schedule[targetDay.key].day.push({ ...candidateAssignment });
-                      addAssignedHoursFor(person, candidateAssignment.assignedDuration);
-                      improved = true;
-                      break;
-                    }
-                  }
-                }
-              }
-              if (improved) break;
-            }
-          }
-
-          // Balancear noite
-          if (!improved && nightShift.length >= 3 && targetNightShift.length === 1) {
-            for (const person of nightShift) {
-              const isAvailable = isEmployeeAvailable(person, targetDay.key, "night", openTime, closeTime);
-              const alreadyInTarget = targetNightShift.some(p => isSameEmployee(p, person));
-
-              if (isAvailable && !alreadyInTarget) {
-                const candidateSchedule = cloneSchedule(schedule);
-                const candidateHours = cloneAssignedHours(assignedHours);
-
-                const idx = candidateSchedule[day.key].night.findIndex(p => isSameEmployee(p, person));
-                if (idx !== -1) {
-                  candidateSchedule[day.key].night.splice(idx, 1);
-                  addAssignedHoursFor(person, -person.assignedDuration, candidateHours);
-
-                  const candidateAssignment = createShiftAssignment(person, targetDay.key, "night", openTime, closeTime, candidateHours);
-                  if (candidateAssignment) {
-                    candidateSchedule[targetDay.key].night.push(candidateAssignment);
-                    addAssignedHoursFor(person, candidateAssignment.assignedDuration, candidateHours);
-
-                    const newScore = evaluateSchedule(candidateSchedule, baseDayRequired, baseNightRequired, openTime, closeTime);
-                    if (newScore.score > currentScore.score) {
-                      schedule[day.key].night.splice(idx, 1);
-                      addAssignedHoursFor(person, -person.assignedDuration);
-                      schedule[targetDay.key].night.push({ ...candidateAssignment });
-                      addAssignedHoursFor(person, candidateAssignment.assignedDuration);
-                      improved = true;
-                      break;
-                    }
-                  }
-                }
-              }
-              if (improved) break;
-            }
-          }
-          if (improved) break;
-        }
-      }
-    });
+function generateSchedule() {
+  if (!employees.length) {
+    clearSchedule();
+    return;
   }
-
-  // PASSO 8: Validar integridade
-  const integrityCheck = validateScheduleIntegrity(schedule, assignedHours, employees, openTime, closeTime);
-  if (!integrityCheck.valid) {
-    console.error("Erro de integridade:", integrityCheck.errors);
-  }
-
-  // PASSO 9: Renderizar a escala
-  currentSchedule = schedule;
-  let totalAssigned = 0;
-  let conflicts = 0;
-  let totalRequired = (baseDayRequired + baseNightRequired) * 7;
-
-  weekDays.forEach((day) => {
-    const dayPeople = schedule[day.key].day;
-    const nightPeople = schedule[day.key].night;
-
-    totalAssigned += (dayPeople.length + nightPeople.length);
-    conflicts += Math.max(0, baseDayRequired - dayPeople.length);
-    conflicts += Math.max(0, baseNightRequired - nightPeople.length);
-
-    if (daysToRender.some(d => d.key === day.key)) {
-      const column = document.createElement("article");
-      column.className = `day-column ${day.key === selectedDayKey ? "selected" : ""}`;
-      const salesDemand = demandLabel(day.sales);
-
-      column.innerHTML = `
-        <div class="day-head">
-          <div class="day-head-main">
-            <strong>${escapeHtml(day.label)}</strong>
-            <span class="demand-pill ${salesDemand.toLowerCase()}">${salesDemand}</span>
-          </div>
-          <span class="day-sales-sub">${day.sales.toLocaleString("pt-PT")}€ previstos</span>
-        </div>
-        ${renderShift(day.key, "day", "Dia", shiftHours("day", openTime, closeTime), dayPeople, baseDayRequired)}
-        ${renderShift(day.key, "night", "Noite", shiftHours("night", openTime, closeTime), nightPeople, baseNightRequired)}
-      `;
-      grid.append(column);
-    }
-  });
-
-  // PASSO 10: Atualizar status de cobertura e ícones dos controlos manuais
-  updateScheduleCoverageStatus(schedule);
-  if (window.lucide) window.lucide.createIcons();
+  currentSchedule = generateWeeklySchedule(employees, schedulingRules());
+  recalculateAssignedHoursFromSchedule(currentSchedule);
+  renderCurrentSchedule();
+  renderStatistics();
 }
 
 function getInitials(name) {
@@ -2129,19 +1602,20 @@ function renderCurrentSchedule() {
       column.innerHTML = `
         <div class="day-head">
           <div class="day-head-main">
-            <strong>${escapeHtml(day.label)}</strong>
-            <span class="demand-pill ${salesDemand.toLowerCase()}">${salesDemand}</span>
+            <strong>${escapeHtml(t(day.label))}</strong>
+            <span class="demand-pill ${salesDemand.toLowerCase()}">${t(salesDemand)}</span>
           </div>
-          <span class="day-sales-sub">${day.sales.toLocaleString("pt-PT")}€ previstos</span>
+          <span class="day-sales-sub">${day.sales.toLocaleString(document.documentElement.lang)}€ previstos</span>
         </div>
-        ${renderShift(day.key, "day", "Dia", shiftHours("day", openTime, closeTime), dayPeople, baseDayRequired)}
-        ${renderShift(day.key, "night", "Noite", shiftHours("night", openTime, closeTime), nightPeople, baseNightRequired)}
+        ${renderShift(day.key, "day", t("Dia"), shiftHours("day", openTime, closeTime), dayPeople, baseDayRequired)}
+        ${renderShift(day.key, "night", t("Noite"), shiftHours("night", openTime, closeTime), nightPeople, baseNightRequired)}
       `;
       grid.append(column);
     }
   });
 
   updateScheduleCoverageStatus(currentSchedule);
+  refreshScheduleConflicts();
   if (window.lucide) window.lucide.createIcons();
 }
 
@@ -2176,14 +1650,17 @@ function renderShift(dayKey, shiftKey, name, hours, people, required) {
           <div class="chip-main-row">
             <span class="chip-avatar">${escapeHtml(person.name.slice(0, 1).toUpperCase())}</span>
             <span class="chip-name">${escapeHtml(displayName)}</span>
-            <span class="chip-roles">${roleBadges || `<span class="chip-role ${escapeHtml(getRoleBadgeClass(person.role))}">${escapeHtml(roleLabel(person.role))}</span>`}</span>
+            <button type="button" class="icon-btn drag-shift" draggable="true"
+              data-drag-shift="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}:${escapeHtml(personKey)}"
+              aria-label="${escapeHtml(document.documentElement.lang === "en" ? "Move " + person.name : "Mover " + person.name)}">⠿</button>
             <button class="icon-btn chip-remove-btn" type="button" data-remove-from-schedule="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}:${escapeHtml(personKey)}" aria-label="Remover ${escapeHtml(person.name)} deste turno">
               <i data-lucide="user-minus"></i>
             </button>
           </div>
+            <span class="chip-roles">${roleBadges || `<span class="chip-role ${escapeHtml(getRoleBadgeClass(person.role))}">${escapeHtml(roleLabel(person.role))}</span>`}</span>
           <div class="chip-edit-hours">
             <input type="time" value="${escapeHtml(start)}" data-schedule-start="${escapeHtml(personKey)}" data-day="${escapeHtml(dayKey)}" data-shift="${escapeHtml(shiftKey)}" aria-label="Entrada de ${escapeHtml(person.name)}">
-            <span>até</span>
+            <span>${t("até")}</span>
             <input type="time" value="${escapeHtml(end)}" data-schedule-end="${escapeHtml(personKey)}" data-day="${escapeHtml(dayKey)}" data-shift="${escapeHtml(shiftKey)}" aria-label="Saída de ${escapeHtml(person.name)}">
           </div>
           <div class="chip-hours-badge">${escapeHtml(hoursText)} · ${(person.assignedDuration || durationBetweenTimes(start, end)).toFixed(1)}h</div>
@@ -2193,11 +1670,11 @@ function renderShift(dayKey, shiftKey, name, hours, people, required) {
     .join("");
 
   const missing = Array.from({ length: Math.max(0, required - people.length) })
-    .map(() => `<div class="person-chip missing"><i data-lucide="user-minus"></i> Por preencher</div>`)
+    .map(() => `<div class="person-chip missing"><i data-lucide="user-minus"></i> ${t("Por preencher")}</div>`)
     .join("");
 
   return `
-    <div class="shift">
+    <div class="shift" data-shift-target="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}">
       <div class="shift-title">
         <span class="shift-name-tag">${escapeHtml(name)}</span>
         <span class="shift-meta-tag">${escapeHtml(hours)} · ${people.length}/${required}</span>
@@ -2266,7 +1743,7 @@ function renderStatistics() {
   if (availabilityEl) availabilityEl.textContent = `${ratio}%`;
 
   const salesEl = document.querySelector("#stat-sales-avg");
-  if (salesEl) salesEl.textContent = `€${avgSales.toLocaleString("pt-PT")}`;
+  if (salesEl) salesEl.textContent = `€${avgSales.toLocaleString(document.documentElement.lang)}`;
 
   const coverageEl = document.querySelector("#stat-coverage");
   if (coverageEl) coverageEl.textContent = `${totalAssigned}/${totalRequired}`;
@@ -2346,10 +1823,57 @@ function handleScheduleTimeEdit(event) {
   const badge = chip?.querySelector(".chip-hours-badge");
   if (badge) badge.textContent = `${person.assignedHoursText} · ${duration.toFixed(1)}h`;
   updateScheduleCoverageStatus(currentSchedule);
+  refreshScheduleConflicts();
   renderStatistics();
 }
 
+function moveScheduleAssignment(source, target) {
+  const [fromDay, fromShift, personId] = source.split(":");
+  const [toDay, toShift] = target.split(":");
+  if (!currentSchedule || (fromDay === toDay && fromShift === toShift)) return;
+  const previous = currentSchedule[fromDay]?.[fromShift];
+  const next = currentSchedule[toDay]?.[toShift];
+  const index = previous?.findIndex((person) => String(person.id) === personId);
+  const employee = employees.find(({ id }) => String(id) === personId);
+  if (!employee || !next || !Number.isInteger(index) || index < 0) return;
+
+  const [old] = previous.splice(index, 1);
+  const rules = schedulingRules();
+  const totals = getScheduleHoursByEmployeeKey(currentSchedule);
+  const assignment = createShiftAssignment(employee, toDay, toShift, rules.openTime, rules.closeTime, totals);
+  if (assignment) {
+    next.push(assignment);
+    const conflict = scheduleConflicts(scheduleRows(), employees, rules).some(({ row }) => row.employeeId === personId);
+    if (!conflict) {
+      recalculateAssignedHoursFromSchedule(currentSchedule);
+      renderCurrentSchedule();
+      renderStatistics();
+      return;
+    }
+    next.pop();
+  }
+  previous.splice(index, 0, old);
+  document.querySelector("#schedule-feedback").textContent = document.documentElement.lang === "en"
+    ? "This move conflicts with availability, rest or hour limits."
+    : "A mudança entra em conflito com a disponibilidade, o descanso ou os limites de horas.";
+}
+
 function handleScheduleClick(event) {
+  const moveButton = event.target.closest("[data-drag-shift]");
+  if (moveButton) {
+    const source = moveButton.dataset.dragShift;
+    const dialog = document.querySelector("#move-shift");
+    const destinations = document.querySelector("#move-shift-destination");
+    const [day, shift] = source.split(":");
+    destinations.replaceChildren(...weekDays.flatMap(({ key, label }) => ["day", "night"]
+      .filter((slot) => key !== day || slot !== shift)
+      .map((slot) => new Option(`${t(label)} · ${t(slot === "day" ? "Dia" : "Noite")}`, key + ":" + slot))));
+    dialog.dataset.source = source;
+    dialog.showModal();
+    destinations.focus();
+    return;
+  }
+
   const removeBtn = event.target.closest("[data-remove-from-schedule]");
   if (removeBtn) {
     const [dayKey, shiftKey, employeeId] = removeBtn.dataset.removeFromSchedule.split(":");
@@ -2396,18 +1920,99 @@ document.querySelectorAll(".dock-item").forEach((link) => {
 
 // Event Listeners Setup
 document.querySelector("#generate-schedule")?.addEventListener("click", generateSchedule);
+document.querySelector("#publish-schedule").addEventListener("click", publishSchedule);
+document.querySelector("#schedule-pdf").addEventListener("click", printSchedule);
+document.querySelector("#schedule-xlsx").addEventListener("click", exportSchedule);
+if (demoMode) {
+  document.querySelector("#demo-banner").hidden = false;
+  document.querySelector("#schedule-xlsx").hidden = true;
+  for (const id of ["#login-email", "#login-password"]) {
+    const field = document.querySelector(id);
+    field.required = false;
+    field.closest("label").hidden = true;
+  }
+  const submit = document.querySelector(".login-submit");
+  submit.setAttribute("aria-label", "Entrar na demonstração");
+
+}
+for (const id of ["#schedule-week", "#employee-week"]) {
+  const field = document.querySelector(id);
+  field.value = initialWeek();
+  field.addEventListener("change", () => {
+    if (!field.value) return;
+    field.value = weekMonday(field.value);
+    if (id === "#schedule-week") generateSchedule();
+    loadPublications();
+  });
+}
+for (const selector of ["#min-rest", "#max-weekly", "#max-shift"]) {
+  document.querySelector(selector).addEventListener("change", generateSchedule);
+}
+document.querySelector("#calendar-form").addEventListener("submit", saveCalendarException);
+document.querySelector("#exception-kind").addEventListener("change", (event) => {
+  const holiday = event.currentTarget.value === "holiday";
+  document.querySelector("#exception-employee-field").hidden = holiday;
+  document.querySelector("#exception-employee").required = !holiday;
+});
 document.querySelector("#clear-schedule")?.addEventListener("click", clearSchedule);
 document.querySelector("#add-employee")?.addEventListener("click", () => openEmployeeModal());
 document.querySelector("#save-sales-week")?.addEventListener("click", registerSalesWeek);
 document.querySelector("#apply-sales-suggestion")?.addEventListener("click", applySalesSuggestion);
 document.querySelector("#login-form")?.addEventListener("submit", handleLogin);
 document.querySelector("#logout-button")?.addEventListener("click", logout);
+window.addEventListener("relleno-session-expired", () => {
+  showSession(null);
+  clearEstablishmentData();
+  document.querySelector("#login-error").textContent = t("A sessão expirou. Volte a entrar.");
+});
+document.querySelector("#establishment-select").addEventListener("change", async (event) => {
+  const select = event.currentTarget;
+  const selected = establishments.find(({ id }) => id === select.value);
+  if (!selected || selected.id === activeEstablishment?.id) return;
+  select.disabled = true;
+  activeEstablishment = selected;
+  showSession({ establishments });
+  try {
+    await loadEstablishment();
+  } finally {
+    select.disabled = false;
+  }
+});
 
 document.querySelector("#modal-close")?.addEventListener("click", closeEmployeeModal);
 document.querySelector("#modal-cancel")?.addEventListener("click", closeEmployeeModal);
 document.querySelector("#employee-form")?.addEventListener("submit", handleEmployeeFormSubmit);
 document.querySelector("#schedule-grid")?.addEventListener("input", handleScheduleTimeEdit);
 document.querySelector("#schedule-grid")?.addEventListener("click", handleScheduleClick);
+const scheduleGrid = document.querySelector("#schedule-grid");
+let draggedShift = null;
+scheduleGrid.addEventListener("dragstart", (event) => {
+  draggedShift = event.target.closest("[data-drag-shift]")?.dataset.dragShift;
+  if (!draggedShift) return;
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", "relleno-shift");
+});
+scheduleGrid.addEventListener("dragover", (event) => {
+  if (!draggedShift || !event.target.closest("[data-shift-target]")) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "move";
+});
+scheduleGrid.addEventListener("drop", (event) => {
+  const target = event.target.closest("[data-shift-target]")?.dataset.shiftTarget;
+  if (!draggedShift || !target) return;
+  event.preventDefault();
+  moveScheduleAssignment(draggedShift, target);
+  draggedShift = null;
+});
+scheduleGrid.addEventListener("dragend", () => { draggedShift = null; });
+const moveDialog = document.querySelector("#move-shift");
+moveDialog.addEventListener("close", () => {
+  if (moveDialog.returnValue === "move") {
+    moveScheduleAssignment(moveDialog.dataset.source, document.querySelector("#move-shift-destination").value);
+  }
+  moveDialog.returnValue = "";
+});
+
 
 // Rule input changes update schedule & stats in real time
 document.querySelector("#open-time")?.addEventListener("input", () => { generateSchedule(); renderStatistics(); });
@@ -2447,6 +2052,14 @@ document.querySelector("#team-grid")?.addEventListener("click", async (event) =>
 
 // App Initialization
 (async function init() {
+  initializePreferences(() => {
+    renderSales();
+    renderTeam();
+    renderMobileDaySelector();
+    if (currentSchedule) renderCurrentSchedule();
+    if (activeEstablishment?.role === "manager") loadCalendar();
+    loadPublications();
+  });
   const hash = window.location.hash.replace("#", "");
   if (hash) {
     switchPage(hash);
@@ -2463,10 +2076,10 @@ document.querySelector("#team-grid")?.addEventListener("click", async (event) =>
   renderTeam();
   renderMobileDaySelector();
   generateSchedule();
-  if (await updateAuthView()) {
-    await migrateLocalDataToServer();
-    await loadEmployees();
-    await loadSalesHistory();
+  try {
+    if (showSession(await fetchSession())) await loadEstablishment({ migrate: true });
+  } catch {
+    document.querySelector("#login-error").textContent = t("Não foi possível contactar o servidor. Verifique a ligação.");
   }
 
   if (window.lucide) {
