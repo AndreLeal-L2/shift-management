@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="pt-PT" data-demo="on">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Shifts - Gestão de Escalas</title>
+    <link rel="icon" href="https://cdn.prod.website-files.com/68f0d42a98b7319de2d5a54f/6923fde7e3002b9cae86adc4_relleno-favicon%20(2).png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body class="locked">
+    <!-- Ecrã de Autenticação -->
+    <section class="login-screen" id="login-screen" aria-labelledby="login-title">
+      <form class="login-card" id="login-form">
+        <div class="login-brand">
+          <img
+            src="https://cdn.prod.website-files.com/68f0d42a98b7319de2d5a54f/68fc41247fa9b572888d83dd_Relleno_Logotipo_Digital_White.svg"
+            alt="Relleno"
+            class="relleno-login-logo"
+          />
+          <p class="eyebrow">Acesso Reservado</p>
+        </div>
+        <h1 id="login-title">Entrar no Relleno Shifts</h1>
+        <div class="auxiliary-controls">
+          <label>Idioma
+            <select data-language><option value="pt">Português</option><option value="en">English</option></select>
+          </label>
+          <label>Tema
+            <select data-theme-choice><option value="dark">Escuro</option><option value="light">Claro</option></select>
+          </label>
+        </div>
+
+        <label>
+          Correio Eletrónico
+          <input id="login-email" type="email" autocomplete="username" required />
+        </label>
+        
+        <label>
+          Palavra-passe
+          <input id="login-password" type="password" autocomplete="current-password" required />
+        </label>
+        
+        <p class="login-error" id="login-error" role="alert"></p>
+        <button class="primary-action login-submit" type="submit">
+          <i data-lucide="log-in"></i>
+          Entrar
+        </button>
+      </form>
+    </section>
+
+    <!-- Estrutura Principal da Aplicação -->
+    <main class="app-shell">
+      <header class="topbar">
+        <label for="establishment-select">
+          Estabelecimento
+          <select id="establishment-select"></select>
+        </label>
+        <div class="topbar-right auxiliary-controls">
+        <div class="auxiliary-controls">
+          <label>Idioma
+            <select data-language><option value="pt">Português</option><option value="en">English</option></select>
+          </label>
+          <label>Tema
+            <select data-theme-choice><option value="dark">Escuro</option><option value="light">Claro</option></select>
+          </label>
+        </div>
+          <button class="secondary-action logout-action" id="logout-button" type="button">
+            <i data-lucide="log-out"></i>
+            Terminar Sessão
+          </button>
+        </div>
+      </header>
+
+      <p id="demo-banner" hidden>Demonstração pública · Dados fictícios</p>
+      <p id="app-status" role="status" aria-live="polite"></p>
+      <section id="employee-portal" aria-labelledby="employee-portal-title">
+        <h1 id="employee-portal-title">A minha escala</h1>
+        <label>Semana (segunda-feira) <input id="employee-week" type="date" required></label>
+        <div id="employee-schedule-status" aria-live="polite"></div>
+      </section>
+
+      <!-- Apresentação Central -->
+      <section class="stage" aria-labelledby="page-title">
+        <div class="hero-copy">
+          <h1 id="page-title">Relleno Shifts</h1>
+          <p>Planeie turnos, cruze a disponibilidade da equipa e otimize escalas conforme a previsão de vendas.</p>
+        </div>
+      </section>
+
+      <!-- Dock de Navegação (5 Páginas Dedicadas) -->
+      <nav class="dock" aria-label="Navegação principal">
+        <a class="dock-item active" data-page="escala" href="#escala">
+          <i data-lucide="calendar-days"></i>
+          <span>Escala</span>
+        </a>
+        <a class="dock-item" data-page="equipa" href="#equipa">
+          <i data-lucide="users"></i>
+          <span>Equipa</span>
+        </a>
+        <a class="dock-item" data-page="regras" href="#regras">
+          <i data-lucide="sliders-horizontal"></i>
+          <span>Regras</span>
+        </a>
+        <a class="dock-item" data-page="vendas" href="#vendas">
+          <i data-lucide="chart-no-axes-combined"></i>
+          <span>Vendas</span>
+        </a>
+        <a class="dock-item" data-page="estatisticas" href="#estatisticas">
+          <i data-lucide="bar-chart-3"></i>
+          <span>Estatísticas</span>
+        </a>
+      </nav>
+
+      <!-- PÁGINA 1: ESCALA DE TURNOS -->
+      <section class="page-section active" id="page-escala">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Semana Atual</p>
+            <h2>Escala de Turnos</h2>
+          </div>
+          
+          <div class="schedule-actions-bar">
+            <label>Semana (segunda-feira) <input id="schedule-week" type="date" required></label>
+            <button type="button" class="secondary-action" id="publish-schedule">Publicar escala</button>
+            <button type="button" class="secondary-action" id="schedule-pdf">Imprimir / PDF</button>
+            <button type="button" class="secondary-action" id="schedule-xlsx">Exportar Excel</button>
+            <div class="view-mode-toggle" id="view-mode-toggle">
+              <button class="view-btn active" data-view="daily" type="button">Dia</button>
+              <button class="view-btn" data-view="weekly" type="button">Semana</button>
+            </div>
+
+            <button class="secondary-action" id="clear-schedule" type="button">
+              <i data-lucide="trash-2"></i>
+              Limpar Escala
+            </button>
+
+            <button class="primary-action" id="generate-schedule" type="button">
+              <i data-lucide="wand-sparkles"></i>
+              Gerar Melhor Escala
+            </button>
+          </div>
+        </div>
+
+        <!-- Seletor de Dia no Telemóvel -->
+        <div class="day-selector-bar" id="mobile-day-selector"></div>
+
+        <section class="panel schedule-panel" aria-label="Escala sugerida">
+          <div class="panel-heading">
+            <h3>Escala Sugerida</h3>
+            <span id="coverage-status">Pronta para gerar</span>
+          </div>
+          <div class="schedule-alert" id="schedule-alert" hidden></div>
+          <div class="schedule-grid mode-daily" id="schedule-grid"></div>
+          <p id="schedule-feedback" role="status" aria-live="polite"></p>
+          <details class="panel" id="schedule-publications">
+            <summary>Histórico de publicações</summary>
+            <div id="schedule-history"></div>
+          </details>
+        </section>
+      </section>
+
+      <!-- PÁGINA 2: GESTÃO DA EQUIPA -->
+      <section class="page-section" id="page-equipa">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Colaboradores</p>
+            <h2>Gestão da Equipa</h2>
+          </div>
+          <button class="primary-action" id="add-employee" type="button">
+            <i data-lucide="user-plus"></i>
+            Adicionar Colaborador
+          </button>
+        </div>
+        <div class="team-grid" id="team-grid"></div>
+      </section>
+
+      <!-- PÁGINA 3: REGRAS DE LOJA -->
+      <section class="page-section" id="page-regras">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Configuração</p>
+            <h2>Regras de Operação</h2>
+          </div>
+        </div>
+
+        <section class="panel" id="rules">
+          <div class="panel-heading">
+            <h3>Parâmetros da Loja</h3>
+            <span>Ativos</span>
+          </div>
+          <div class="rule-list">
+            <label>
+              Abertura da Loja
+              <input id="open-time" type="time" value="08:30" />
+            </label>
+            <label>
+              Fecho da Loja
+              <input id="close-time" type="time" value="23:00" />
+            </label>
+            <label>
+              Colaboradores no Turno de Dia
+              <input id="day-required" type="number" min="1" max="15" value="3" />
+            </label>
+            <label>
+              Colaboradores no Turno de Noite
+              <input id="night-required" type="number" min="1" max="15" value="3" />
+            </label>
+            <label>Descanso mínimo entre turnos (horas)
+              <input id="min-rest" type="number" min="1" max="24" value="11" required>
+            </label>
+            <label>Limite de horas por turno
+              <input id="max-shift" type="number" min="1" max="16" value="8" required>
+            </label>
+            <label>Limite de horas por semana
+              <input id="max-weekly" type="number" min="1" max="60" value="48" required>
+            </label>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="calendar-title">
+          <h3 id="calendar-title">Férias, faltas e feriados</h3>
+          <form id="calendar-form" class="rule-list">
+            <label>Tipo
+              <select id="exception-kind">
+                <option value="holiday">Feriado / encerramento</option>
+                <option value="vacation">Férias</option>
+                <option value="absence">Falta</option>
+              </select>
+            </label>
+            <label id="exception-employee-field" hidden>Colaborador <select id="exception-employee"></select></label>
+            <label>Data inicial <input type="date" id="exception-start" required></label>
+            <label>Data final <input type="date" id="exception-end" required></label>
+            <label>Descrição <input type="text" id="exception-label" maxlength="120" required></label>
+            <button type="submit" class="secondary-action">Guardar no calendário</button>
+          </form>
+          <p id="calendar-feedback" role="status"></p>
+          <ul id="calendar-exceptions"></ul>
+        </section>
+      </section>
+
+      <!-- PÁGINA 4: HISTÓRICO DE VENDAS -->
+      <section class="page-section" id="page-vendas">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Previsão e Histórico</p>
+            <h2>Volume de Vendas</h2>
+          </div>
+        </div>
+
+        <section class="panel" id="sales">
+          <div class="panel-heading">
+            <h3>Média de Vendas por Dia</h3>
+            <span id="sales-history-status">Sem histórico</span>
+          </div>
+          <div class="sales-content" id="sales-content">
+            <div class="sales-list" id="sales-list"></div>
+            <div class="sales-actions">
+              <button class="secondary-action" id="save-sales-week" type="button">
+                <i data-lucide="save"></i>
+                Registar Semana
+              </button>
+              <button class="secondary-action" id="apply-sales-suggestion" type="button" disabled>
+                <i data-lucide="history"></i>
+                Aplicar Sugestão pelo Histórico
+              </button>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- PÁGINA 5: ESTATÍSTICAS E MÉTRICAS DA LOJA -->
+      <section class="page-section" id="page-estatisticas">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Painel Analítico</p>
+            <h2>Estatísticas & Métricas</h2>
+          </div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-icon"><i data-lucide="percent"></i></div>
+            <div class="stat-info">
+              <span>Disponibilidade Geral</span>
+              <strong id="stat-availability">0%</strong>
+              <small>Capacidade da equipa vs requisitos</small>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="stat-icon"><i data-lucide="euro"></i></div>
+            <div class="stat-info">
+              <span>Venda Média Diária</span>
+              <strong id="stat-sales-avg">€0</strong>
+              <small>Previsão semanal calculada</small>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="stat-icon"><i data-lucide="check-circle-2"></i></div>
+            <div class="stat-info">
+              <span>Taxa de Cobertura</span>
+              <strong id="stat-coverage">0/0</strong>
+              <small>Vagas preenchidas na escala</small>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="stat-icon"><i data-lucide="users"></i></div>
+            <div class="stat-info">
+              <span>Equipa Ativa</span>
+              <strong id="stat-team-count">0</strong>
+              <small>Colaboradores registados</small>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="stat-icon"><i data-lucide="alert-triangle"></i></div>
+            <div class="stat-info">
+              <span>Vagas por Preencher</span>
+              <strong id="stat-conflicts">0</strong>
+              <small>Falta de cobertura por turno</small>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="stat-icon"><i data-lucide="clock"></i></div>
+            <div class="stat-info">
+              <span>Horário de Operação</span>
+              <strong id="stat-hours">08:30-23:00</strong>
+              <small>Funcionamento da loja</small>
+            </div>
+          </div>
+        </div>
+
+        <!-- Breakdown de Horas por Cargo -->
+        <section class="panel stats-breakdown-panel">
+          <div class="panel-heading">
+            <h3>Horas Atribuídas por Cargo</h3>
+            <span>Esta semana</span>
+          </div>
+          <div class="role-hours-list" id="role-hours-list"></div>
+        </section>
+      </section>
+    </main>
+
+    <!-- Modal de Criar/Editar Colaborador -->
+    <div class="modal-backdrop" id="employee-modal" aria-hidden="true">
+      <div class="modal-card" role="dialog" aria-labelledby="modal-title">
+        <div class="modal-header">
+          <h3 id="modal-title">Adicionar Colaborador</h3>
+          <button type="button" class="modal-close" id="modal-close" aria-label="Fechar">
+            <i data-lucide="x"></i>
+          </button>
+        </div>
+        <form id="employee-form" class="modal-form">
+          <input type="hidden" id="emp-id" value="" />
+          <div class="form-row">
+            <label>
+              Nome Completo
+              <input type="text" id="emp-name" required placeholder="Ex: Maria Santos" />
+            </label>
+            <label>
+              Cargos / Funções
+              <input type="text" id="emp-role" required placeholder="Ex: Cozinha, Caixa, Sala" maxlength="160" />
+            </label>
+          </div>
+          <div class="form-row">
+            <label>
+              Horas Semanais a Cumprir
+              <input type="number" id="emp-max-hours" min="1" max="60" value="40" required />
+            </label>
+          </div>
+          
+          <div class="availability-matrix">
+            <p class="matrix-label">Disponibilidade Semanal</p>
+            <div class="matrix-table" id="availability-matrix-grid"></div>
+          </div>
+
+          <div class="modal-actions">
+            <button type="button" class="secondary-action" id="modal-cancel">Cancelar</button>
+            <button type="submit" class="primary-action" id="modal-save">Guardar Colaborador</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+    <section id="schedule-print" aria-label="Escala para impressão"></section>
+    <script type="module" src="./script.js"></script>
+  </body>
+</html>
