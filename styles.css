@@ -2081,3 +2081,47 @@ html[data-theme="light"] .dock a.active {
     animation: none;
   }
 }
+
+html[data-theme="light"] :is(.role-badge, .chip-role) {
+  color: #233e32;
+  background: #e5eee7;
+  border-color: #9db8a7;
+}
+
+.drag-shift {
+  cursor: grab;
+}
+
+#move-shift {
+  max-width: min(440px, 94vw);
+  background: var(--panel-strong);
+  border: 1px solid var(--line);
+  padding: 1.5rem;
+  color: var(--white);
+}
+
+#move-shift h2 {
+  font-size: 1.4rem;
+  margin-bottom: 1rem;
+}
+
+.drag-shift {
+  flex: 0 0 26px;
+  width: 26px;
+  min-height: 26px;
+  padding: 0;
+}
+
+.chip-roles {
+  justify-content: flex-start;
+}
+
+.chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-theme="light"] :is(.chip-name, .chip-hours-badge, .person-chip.missing) {
+  color: var(--white);
+}

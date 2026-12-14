@@ -1212,7 +1212,7 @@ function recalculateAssignedHoursFromSchedule(schedule) {
 // ============================================
 function schedulingRules() {
   const required = getScheduleRequirements();
-  const week = document.querySelector("#schedule-week").value;
+  const week = document.querySelector("#schedule-week").value || initialWeek();
   return {
     openTime: document.querySelector("#open-time").value || "08:30",
     closeTime: document.querySelector("#close-time").value || "23:00",
@@ -1646,15 +1646,18 @@ function renderShift(dayKey, shiftKey, name, hours, people, required) {
       const start = person.assignedStart || fallbackStart || "";
       const end = person.assignedEnd || fallbackEnd || "";
       return `
-          <div class="person-chip" draggable="true" data-drag-shift="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}:${escapeHtml(personKey)}" title="${escapeHtml(person.name)} (${escapeHtml(roleLabel(person.role))}) · ${escapeHtml(hoursText)}">
+          <div class="person-chip" title="${escapeHtml(person.name)} (${escapeHtml(roleLabel(person.role))}) · ${escapeHtml(hoursText)}">
           <div class="chip-main-row">
             <span class="chip-avatar">${escapeHtml(person.name.slice(0, 1).toUpperCase())}</span>
             <span class="chip-name">${escapeHtml(displayName)}</span>
-            <span class="chip-roles">${roleBadges || `<span class="chip-role ${escapeHtml(getRoleBadgeClass(person.role))}">${escapeHtml(roleLabel(person.role))}</span>`}</span>
+            <button type="button" class="icon-btn drag-shift" draggable="true"
+              data-drag-shift="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}:${escapeHtml(personKey)}"
+              aria-label="${escapeHtml(document.documentElement.lang === "en" ? "Move " + person.name : "Mover " + person.name)}">⠿</button>
             <button class="icon-btn chip-remove-btn" type="button" data-remove-from-schedule="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}:${escapeHtml(personKey)}" aria-label="Remover ${escapeHtml(person.name)} deste turno">
               <i data-lucide="user-minus"></i>
             </button>
           </div>
+            <span class="chip-roles">${roleBadges || `<span class="chip-role ${escapeHtml(getRoleBadgeClass(person.role))}">${escapeHtml(roleLabel(person.role))}</span>`}</span>
           <div class="chip-edit-hours">
             <input type="time" value="${escapeHtml(start)}" data-schedule-start="${escapeHtml(personKey)}" data-day="${escapeHtml(dayKey)}" data-shift="${escapeHtml(shiftKey)}" aria-label="Entrada de ${escapeHtml(person.name)}">
             <span>${t("até")}</span>
@@ -1856,6 +1859,21 @@ function moveScheduleAssignment(source, target) {
 }
 
 function handleScheduleClick(event) {
+  const moveButton = event.target.closest("[data-drag-shift]");
+  if (moveButton) {
+    const source = moveButton.dataset.dragShift;
+    const dialog = document.querySelector("#move-shift");
+    const destinations = document.querySelector("#move-shift-destination");
+    const [day, shift] = source.split(":");
+    destinations.replaceChildren(...weekDays.flatMap(({ key, label }) => ["day", "night"]
+      .filter((slot) => key !== day || slot !== shift)
+      .map((slot) => new Option(`${t(label)} · ${t(slot === "day" ? "Dia" : "Noite")}`, key + ":" + slot))));
+    dialog.dataset.source = source;
+    dialog.showModal();
+    destinations.focus();
+    return;
+  }
+
   const removeBtn = event.target.closest("[data-remove-from-schedule]");
   if (removeBtn) {
     const [dayKey, shiftKey, employeeId] = removeBtn.dataset.removeFromSchedule.split(":");
@@ -1987,6 +2005,14 @@ scheduleGrid.addEventListener("drop", (event) => {
   draggedShift = null;
 });
 scheduleGrid.addEventListener("dragend", () => { draggedShift = null; });
+const moveDialog = document.querySelector("#move-shift");
+moveDialog.addEventListener("close", () => {
+  if (moveDialog.returnValue === "move") {
+    moveScheduleAssignment(moveDialog.dataset.source, document.querySelector("#move-shift-destination").value);
+  }
+  moveDialog.returnValue = "";
+});
+
 
 // Rule input changes update schedule & stats in real time
 document.querySelector("#open-time")?.addEventListener("input", () => { generateSchedule(); renderStatistics(); });

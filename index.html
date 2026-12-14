@@ -390,6 +390,18 @@
     </div>
 
     <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+    <dialog id="move-shift" aria-labelledby="move-shift-title">
+      <form method="dialog">
+        <h2 id="move-shift-title">Mover turno</h2>
+        <label>Turno de destino
+          <select id="move-shift-destination"></select>
+        </label>
+        <div class="modal-actions">
+          <button type="submit" class="secondary-action" value="cancel">Cancelar</button>
+          <button type="submit" class="primary-action" value="move">Mover</button>
+        </div>
+      </form>
+    </dialog>
     <section id="schedule-print" aria-label="Escala para impressão"></section>
     <script type="module" src="./script.js"></script>
   </body>
