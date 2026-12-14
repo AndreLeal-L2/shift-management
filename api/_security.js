@@ -2,10 +2,10 @@ const { createClient } = require("@supabase/supabase-js");
 const crypto = require("crypto");
 
 const SESSION_COOKIE = "__Host-relleno_session";
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || "admin@relleno.pt";
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "[REDACTED]";
-const DEFAULT_SUPABASE_URL = "https://zebcriljgnwvlpgygrib.supabase.co";
-const DEFAULT_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InplYmNyaWxqZ253dmxwZ3lncmliIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY3ODM2NzksImV4cCI6MjEwMjM1OTY3OX0.J8wzLazYmi0KaqDkVdDYM_Vb_E7a_Umkbf9mSUnYLZk";
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+const ADMIN_SESSION_SECRET = process.env.ADMIN_SESSION_SECRET;
+const ADMIN_AUTH_CONFIGURED = Boolean(ADMIN_EMAIL && ADMIN_PASSWORD?.trim() && ADMIN_SESSION_SECRET?.trim());
 const DEFAULT_ADMIN_OWNER_ID = "00000000-0000-0000-0000-000000000001";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ADMIN_OWNER_ID = UUID_RE.test(process.env.ADMIN_OWNER_ID || "")
@@ -14,29 +14,11 @@ const ADMIN_OWNER_ID = UUID_RE.test(process.env.ADMIN_OWNER_ID || "")
 const MAX_JSON_BYTES = 25 * 1024;
 const weekDayKeys = ["seg", "ter", "qua", "qui", "sex", "sab", "dom"];
 
-function getSupabaseSecretKey() {
-  return (
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SERVICE_KEY ||
-    ""
-  );
-}
-
-function getSupabaseDataKey() {
-  return (
-    getSupabaseSecretKey() ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    DEFAULT_SUPABASE_ANON_KEY
-  );
-}
-
 function getSupabaseConfig() {
-  const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL;
-  const supabaseKey = getSupabaseDataKey();
+  const supabaseUrl = process.env.SUPABASE_URL?.trim();
+  const supabaseKey = process.env.SUPABASE_SECRET_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_KEY?.trim();
 
   if (!supabaseUrl) {
     const err = new Error("Base de dados sem SUPABASE_URL configurado no servidor.");
@@ -45,13 +27,9 @@ function getSupabaseConfig() {
   }
 
   if (!supabaseKey) {
-    const err = new Error("Base de dados sem chave Supabase configurada no servidor.");
+    const err = new Error("Base de dados sem SUPABASE_SECRET_KEY ou SUPABASE_SERVICE_ROLE_KEY configurada no servidor.");
     err.statusCode = 503;
     throw err;
-  }
-
-  if (!getSupabaseSecretKey()) {
-    console.warn("SUPABASE_SERVICE_ROLE_KEY não configurado; a API está a usar a chave pública/anon como fallback.");
   }
 
   return { supabaseUrl, supabaseKey };
@@ -64,13 +42,9 @@ function createSupabaseAdminClient() {
   });
 }
 
-function sessionSecret() {
-  return process.env.ADMIN_SESSION_SECRET || getSupabaseSecretKey() || ADMIN_PASSWORD;
-}
-
 function signSession(payload) {
   return crypto
-    .createHmac("sha256", sessionSecret())
+    .createHmac("sha256", ADMIN_SESSION_SECRET)
     .update(payload)
     .digest("base64url");
 }
@@ -82,6 +56,8 @@ function createAdminSessionToken(expiresInSeconds = 60 * 60 * 8) {
 }
 
 function isValidAdminSession(token) {
+  if (!ADMIN_AUTH_CONFIGURED) return false;
+
   const parts = String(token || "").split(".");
   if (parts.length !== 3 || parts[0] !== "v1") return false;
 
@@ -162,27 +138,25 @@ function getSessionToken(req) {
   return parseCookies(req)[SESSION_COOKIE] || "";
 }
 
-function sessionCookie(value, req, maxAge) {
-  const secure = !/^localhost(?::\d+)?$/.test(req.headers.host || "");
+function sessionCookie(value, maxAge) {
   return [
     `${SESSION_COOKIE}=${encodeURIComponent(value)}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Lax",
-    secure ? "Secure" : "",
+    "Secure",
     `Max-Age=${maxAge}`,
   ]
-    .filter(Boolean)
     .join("; ");
 }
 
-function setSessionCookie(res, req, token, expiresInSeconds) {
+function setSessionCookie(res, token, expiresInSeconds) {
   const maxAge = Math.max(60, Math.min(Number(expiresInSeconds || 3600), 60 * 60 * 8));
-  res.setHeader("Set-Cookie", sessionCookie(token, req, maxAge));
+  res.setHeader("Set-Cookie", sessionCookie(token, maxAge));
 }
 
-function clearSessionCookie(res, req) {
-  res.setHeader("Set-Cookie", sessionCookie("", req, 0));
+function clearSessionCookie(res) {
+  res.setHeader("Set-Cookie", sessionCookie("", 0));
 }
 
 async function readJson(req) {
@@ -334,6 +308,7 @@ function sendError(res, error) {
 }
 
 module.exports = {
+  ADMIN_AUTH_CONFIGURED,
   ADMIN_EMAIL,
   ADMIN_OWNER_ID,
   ADMIN_PASSWORD,

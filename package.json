@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Employee scheduling system",
   "scripts": {
-    "dev": "vercel dev",
+    "dev:local": "node --env-file-if-exists=.env.local ./node_modules/vercel/dist/vc.js dev --local",
     "check": "node --check script.js && node --check api/auth.js && node --check api/employees.js && node --check api/sales.js && node --check api/_security.js",
     "audit": "npm audit --omit=dev"
   },
@@ -14,6 +14,6 @@
     "@supabase/supabase-js": "^2.39.0"
   },
   "devDependencies": {
-    "vercel": "^59.1.3"
+    "vercel": "^69.1.0"
   }
 }

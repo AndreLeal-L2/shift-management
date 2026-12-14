@@ -198,7 +198,9 @@ async function handleLogin(event) {
   });
 
   if (!response.ok) {
-    error.textContent = "Email ou palavra-passe inválidos.";
+    error.textContent = response.status >= 500
+      ? "O serviço de autenticação está indisponível. Contacte o administrador."
+      : "Email ou palavra-passe inválidos.";
     return;
   }
 

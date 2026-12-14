@@ -50,12 +50,7 @@ Instead of building schedules manually in scattered spreadsheets, Relleno Shifts
 
 ## Access
 
-The current version uses a simple administrative login:
-
-```text
-Email: admin@relleno.pt
-Password: [REDACTED]
-```
+Sign in with the administrator email and password configured on the server.
 
 Employees and sales history are stored in Supabase through the `/api` functions. Any device logged in as the administrator sees the same team, the same history, and the same operational base.
 
@@ -76,7 +71,7 @@ Requirements:
 Install dependencies:
 
 ```bash
-npm install
+npm ci
 ```
 
 Validate syntax:
@@ -85,19 +80,19 @@ Validate syntax:
 npm run check
 ```
 
-Run in development:
+Copy `.env.example` to `.env.local` and complete the development settings described in [Environment Variables](#environment-variables). Then start the local server:
 
 ```bash
-npm run dev
+npm run dev:local
 ```
 
-By default, `vercel dev` opens the application locally and also serves the functions in `/api`.
+Open `http://localhost:3000` after startup. The local Vercel server also serves the functions in `/api`.
 
 ## Scripts
 
 | Command | Description |
 | --- | --- |
-| `npm run dev` | Starts the local environment with Vercel. |
+| `npm run dev:local` | Starts Vercel locally without linking to a deployed project. |
 | `npm run check` | Validates the syntax of the main JavaScript files. |
 | `npm run audit` | Runs a dependency audit without development dependencies. |
 
@@ -117,18 +112,18 @@ In the Vercel dashboard, use:
 
 ## Environment Variables
 
-The API functions need Supabase configured in the Vercel environment:
+Use `.env.example` as the list of settings. Set them in `.env.local` for development and in the matching Vercel environment before deploying.
 
-```env
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
-ADMIN_EMAIL=admin@relleno.pt
-ADMIN_PASSWORD=[REDACTED]
-ADMIN_SESSION_SECRET=change-this-long-random-secret
-ADMIN_OWNER_ID=00000000-0000-0000-0000-000000000001
-```
+| Variable | Value |
+| --- | --- |
+| `SUPABASE_URL` | URL of the Supabase project for this environment. |
+| `SUPABASE_SECRET_KEY` or `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase key. Either variable is sufficient. |
+| `ADMIN_EMAIL` | Email address used to sign in. |
+| `ADMIN_PASSWORD` | Unique password for the administrator. Replace any password previously committed to the repository. |
+| `ADMIN_SESSION_SECRET` | Separate random secret used to sign sessions. Generate it with `openssl rand -hex 32`. Changing it signs out existing sessions. |
+| `ADMIN_OWNER_ID` | Optional UUID used to look up existing records. Keep the existing value when upgrading. |
 
-`SUPABASE_SERVICE_ROLE_KEY` must exist only on the server/Vercel. Never put this key in the browser. You can also use `SUPABASE_SECRET_KEY` instead of `SUPABASE_SERVICE_ROLE_KEY` if the project already uses the newer Supabase keys.
+Store the Supabase key, password and session secret only in server environment settings or the ignored `.env.local` file.
 
 On the first login after an older version, the app tries to automatically migrate employees and sales history that still exist in the browser's `localStorage` to the remote database.
 

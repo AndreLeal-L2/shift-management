@@ -1,4 +1,5 @@
 const {
+  ADMIN_AUTH_CONFIGURED,
   ADMIN_EMAIL,
   ADMIN_PASSWORD,
   applySecurityHeaders,
@@ -34,8 +35,12 @@ module.exports = async (req, res) => {
     }
 
     if (req.method === "DELETE") {
-      clearSessionCookie(res, req);
+      clearSessionCookie(res);
       return res.status(204).end();
+    }
+
+    if (!ADMIN_AUTH_CONFIGURED) {
+      return res.status(503).json({ error: "O acesso de administrador não está configurado no servidor." });
     }
 
     const { email, password } = await readJson(req);
@@ -50,7 +55,7 @@ module.exports = async (req, res) => {
       return res.status(401).json({ error: "Invalid credentials" });
     }
 
-    setSessionCookie(res, req, createAdminSessionToken(60 * 60 * 8), 60 * 60 * 8);
+    setSessionCookie(res, createAdminSessionToken(60 * 60 * 8), 60 * 60 * 8);
     return res.status(200).json({
       user: {
         id: "admin",
