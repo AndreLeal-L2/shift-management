@@ -1,6 +1,6 @@
 import { initializePreferences, translate as t } from "./frontend/locale.mjs";
 import { renderCalendar, shiftTable, showPublishedSchedules } from "./frontend/planning.mjs";
-import { calendarBlocks, generateWeeklySchedule, scheduleConflicts, weekMonday } from "./shared/scheduling.mjs";
+import { calendarBlocks, dateForDay, generateWeeklySchedule, scheduleConflicts, weekMonday } from "./shared/scheduling.mjs";
 import { apiFetch as sessionFetch, demoMode, fetchSession } from "./frontend/session.mjs";
 
 const weekDays = [
@@ -29,6 +29,7 @@ const memoryStore = {};
 // State for active page, view mode and selected day
 let currentViewMode = window.innerWidth <= 760 ? "daily" : "weekly";
 let selectedDayKey = "seg";
+let editingSchedule = false;
 
 const iconFallbacks = {
   "alert-triangle": "!",
@@ -572,34 +573,13 @@ function getScheduleCapacityWarnings(employeeList, baseDayRequired, baseNightReq
   return warnings;
 }
 
-function updateScheduleAlert(schedule, weeklyGaps, capacityWarnings) {
-  const alertEl = document.querySelector("#schedule-alert");
-  if (!alertEl) return;
-
-  const messages = [];
-  if (weeklyGaps.length) {
-    const gapsText = weeklyGaps
-      .slice(0, 5)
-      .map((item) => `${item.employee.name}: faltam ${formatHours(item.missing)}`)
-      .join(", ");
-    const suffix = weeklyGaps.length > 5 ? ` +${weeklyGaps.length - 5}` : "";
-    messages.push(`Por cumprir: ${gapsText}${suffix}.`);
-  }
-
-  messages.push(...capacityWarnings);
-
-  if (!schedule || messages.length === 0) {
-    alertEl.hidden = true;
-    alertEl.innerHTML = "";
-    return;
-  }
-
-  const title = weeklyGaps.length ? "Horas semanais por cumprir" : "Atenção à capacidade";
-  alertEl.hidden = false;
-  alertEl.innerHTML = `
-    <strong>${escapeHtml(title)}</strong>
-    ${messages.map((message) => `<span>${escapeHtml(message)}</span>`).join("<br>")}
-  `;
+function updateScheduleAlert(messages) {
+  const panel = document.querySelector("#schedule-diagnostics");
+  const content = document.querySelector("#schedule-alert");
+  panel.hidden = messages.length === 0;
+  content.innerHTML = messages.length
+    ? `<ul>${messages.map((message) => `<li>${escapeHtml(message)}</li>`).join("")}</ul>`
+    : "";
 }
 
 async function loadSalesHistory() {
@@ -1147,47 +1127,53 @@ function pickEmployees(dayKey, shift, required, openTime, closeTime) {
   return selected;
 }
 
+function setScheduleView(mode, day = selectedDayKey) {
+  currentViewMode = mode;
+  selectedDayKey = day;
+  document.querySelectorAll("#view-mode-toggle button").forEach((button) => {
+    const active = button.dataset.view === mode;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  document.querySelector("#mobile-day-selector").hidden = mode !== "daily";
+  renderMobileDaySelector();
+  renderCurrentSchedule();
+}
+
 function renderMobileDaySelector() {
   const bar = document.querySelector("#mobile-day-selector");
-  if (!bar) return;
-
-  bar.innerHTML = "";
-  weekDays.forEach((day) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `day-tab ${day.key === selectedDayKey ? "active" : ""}`;
-    btn.dataset.day = day.key;
-    btn.innerHTML = `
-      <span class="day-tab-name">${day.label.slice(0, 3)}</span>
-      <span class="day-tab-val">${day.sales ? `${day.sales}€` : "-"}</span>
-    `;
-    btn.onclick = () => {
-      selectedDayKey = day.key;
-      renderMobileDaySelector();
-      if (currentSchedule) {
-        renderCurrentSchedule();
-      } else {
-        generateSchedule();
-      }
-    };
-    bar.appendChild(btn);
-  });
+  const focusDay = bar.contains(document.activeElement);
+  bar.replaceChildren(...weekDays.map((day) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "schedule-day-tab";
+    button.dataset.day = day.key;
+    button.setAttribute("aria-pressed", String(day.key === selectedDayKey));
+    button.setAttribute("aria-label", t(day.label));
+    button.textContent = t(day.label).slice(0, 3);
+    button.addEventListener("click", () => setScheduleView("daily", day.key));
+    return button;
+  }));
+  if (focusDay) bar.querySelector('[aria-pressed="true"]')?.focus();
 }
 
 function clearSchedule() {
   const grid = document.querySelector("#schedule-grid");
-  if (!grid) return;
-  grid.innerHTML = "";
+  const hasEmployees = employees.length > 0;
   currentSchedule = null;
-
-  const coverageStatusEl = document.querySelector("#coverage-status");
-  if (coverageStatusEl) {
-    coverageStatusEl.textContent = t("Escala limpa");
-    coverageStatusEl.className = "status-badge";
-  }
-
-  updateScheduleAlert(null, [], []);
   assignedHours.clear();
+  grid.className = "schedule-grid";
+  grid.innerHTML = `<p class="schedule-empty-message">${t(hasEmployees
+    ? "Gere uma escala para esta semana."
+    : "Adicione colaboradores para gerar uma escala.")}</p>`;
+  const coverage = document.querySelector("#coverage-status");
+  coverage.textContent = "";
+  coverage.className = "schedule-coverage";
+  document.querySelector("#schedule-feedback").textContent = "";
+  document.querySelector("#edit-schedule").disabled = true;
+  editingSchedule = false;
+  updateEditButton();
+  updateScheduleAlert([]);
 }
 
 function durationBetweenTimes(start, end) {
@@ -1421,15 +1407,6 @@ function generateSchedule() {
   renderStatistics();
 }
 
-function getInitials(name) {
-  if (!name) return "";
-  const parts = name.trim().split(" ");
-  if (parts.length === 1) {
-    return parts[0].slice(0, 3).toUpperCase();
-  }
-  return parts.map(part => part.slice(0, 1).toUpperCase()).join("");
-}
-
 function getScheduleRequirements() {
   return {
     day: Number(document.querySelector("#day-required")?.value || 3),
@@ -1438,42 +1415,38 @@ function getScheduleRequirements() {
 }
 
 function updateScheduleCoverageStatus(schedule = currentSchedule) {
-  const coverageStatusEl = document.querySelector("#coverage-status");
-  if (!coverageStatusEl || !schedule) return;
-
-  const required = getScheduleRequirements();
-  const openTime = document.querySelector("#open-time")?.value || "08:30";
-  const closeTime = document.querySelector("#close-time")?.value || "23:00";
-  const emptyShifts = [];
-  let conflicts = 0;
-
-  weekDays.forEach((day) => {
-    const dayCount = schedule[day.key]?.day?.length || 0;
-    const nightCount = schedule[day.key]?.night?.length || 0;
-
-    conflicts += Math.max(0, required.day - dayCount);
-    conflicts += Math.max(0, required.night - nightCount);
-
-    if (dayCount === 0) emptyShifts.push(`${day.label} (manhã)`);
-    if (nightCount === 0) emptyShifts.push(`${day.label} (noite)`);
+  if (!schedule) return;
+  const coverage = document.querySelector("#coverage-status");
+  const rules = schedulingRules();
+  const vacancies = [];
+  let missing = 0;
+  weekDays.forEach((day, index) => {
+    if (rules.holidays.has(index)) return;
+    for (const [shift, label] of [["day", "Dia"], ["night", "Noite"]]) {
+      const open = Math.max(0, rules.required[shift] - schedule[day.key][shift].length);
+      if (!open) continue;
+      missing += open;
+      vacancies.push(`${t(day.label)} · ${t(label)} — ${open} ${t(open === 1 ? "vaga em aberto" : "vagas em aberto")}`);
+    }
   });
 
   const weeklyGaps = getWeeklyLoadGaps(schedule);
-  const capacityWarnings = getScheduleCapacityWarnings(employees, required.day, required.night, openTime, closeTime);
-  updateScheduleAlert(schedule, weeklyGaps, capacityWarnings);
+  const gapLines = weeklyGaps.slice(0, 5).map(({ employee, missing }) =>
+    `${employee.name}: ${formatHours(missing)} ${t("por cumprir")}`,
+  );
+  if (weeklyGaps.length > 5) gapLines.push(`+${weeklyGaps.length - 5} ${t("colaboradores com horas por cumprir")}`);
+  const capacity = getScheduleCapacityWarnings(employees, rules.required.day, rules.required.night, rules.openTime, rules.closeTime);
+  updateScheduleAlert([...vacancies, ...gapLines, ...capacity]);
 
-  if (emptyShifts.length === 0 && conflicts === 0 && weeklyGaps.length === 0) {
-    coverageStatusEl.textContent = "Cobertura e horas completas";
-    coverageStatusEl.className = "status-badge success";
-  } else if (emptyShifts.length > 0) {
-    coverageStatusEl.textContent = `Sem cobertura em: ${emptyShifts.join(", ")}`;
-    coverageStatusEl.className = "status-badge error";
+  coverage.className = "schedule-coverage";
+  if (missing > 0) {
+    coverage.textContent = `${missing} ${t(missing === 1 ? "vaga em aberto" : "vagas em aberto")}`;
+    coverage.classList.add("has-gaps");
   } else if (weeklyGaps.length > 0) {
-    coverageStatusEl.textContent = `Horas em falta: ${weeklyGaps.length} colaborador${weeklyGaps.length > 1 ? "es" : ""}`;
-    coverageStatusEl.className = "status-badge warning";
+    coverage.textContent = t("Horas por cumprir");
+    coverage.classList.add("has-gaps");
   } else {
-    coverageStatusEl.textContent = `Faltam ${conflicts} vaga${conflicts > 1 ? "s" : ""} - escala ajustável`;
-    coverageStatusEl.className = "status-badge warning";
+    coverage.textContent = t("Cobertura completa");
   }
 }
 
@@ -1575,116 +1548,115 @@ function removeEmployeeFromSchedule(dayKey, shiftKey, employeeId) {
   renderStatistics();
 }
 
-function renderCurrentSchedule() {
-  const grid = document.querySelector("#schedule-grid");
-  if (!grid || !currentSchedule) return;
-
-  const openTime = document.querySelector("#open-time")?.value || "08:30";
-  const closeTime = document.querySelector("#close-time")?.value || "23:00";
-  const baseDayRequired = Number(document.querySelector("#day-required")?.value || 3);
-  const baseNightRequired = Number(document.querySelector("#night-required")?.value || 3);
-  const daysToRender = currentViewMode === "daily"
-    ? weekDays.filter((day) => day.key === selectedDayKey)
-    : weekDays;
-
-  grid.innerHTML = "";
-  grid.className = `schedule-grid mode-${currentViewMode}`;
-
-  weekDays.forEach((day) => {
-    const dayPeople = currentSchedule[day.key].day;
-    const nightPeople = currentSchedule[day.key].night;
-
-    if (daysToRender.some((item) => item.key === day.key)) {
-      const column = document.createElement("article");
-      column.className = `day-column ${day.key === selectedDayKey ? "selected" : ""}`;
-      const salesDemand = demandLabel(day.sales);
-
-      column.innerHTML = `
-        <div class="day-head">
-          <div class="day-head-main">
-            <strong>${escapeHtml(t(day.label))}</strong>
-            <span class="demand-pill ${salesDemand.toLowerCase()}">${t(salesDemand)}</span>
-          </div>
-          <span class="day-sales-sub">${day.sales.toLocaleString(document.documentElement.lang)}€ previstos</span>
-        </div>
-        ${renderShift(day.key, "day", t("Dia"), shiftHours("day", openTime, closeTime), dayPeople, baseDayRequired)}
-        ${renderShift(day.key, "night", t("Noite"), shiftHours("night", openTime, closeTime), nightPeople, baseNightRequired)}
-      `;
-      grid.append(column);
-    }
-  });
-
-  updateScheduleCoverageStatus(currentSchedule);
-  refreshScheduleConflicts();
-  if (window.lucide) window.lucide.createIcons();
+function updateEditButton() {
+  const button = document.querySelector("#edit-schedule");
+  button.disabled = !currentSchedule;
+  button.textContent = t(editingSchedule ? "Concluir edição" : "Editar turnos");
+  button.setAttribute("aria-pressed", String(editingSchedule));
 }
 
-function renderShift(dayKey, shiftKey, name, hours, people, required) {
-  const isWeekly = currentViewMode === "weekly";
-  const addOptions = scheduleAddOptions(dayKey, shiftKey);
-  const addControl = `
-    <div class="shift-manual-control">
-      <select data-add-schedule-person="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}" aria-label="Adicionar pessoa ao turno ${escapeHtml(name)}">
-        <option value="">Adicionar pessoa</option>
-        ${addOptions.map((option) => `<option value="${escapeHtml(option.id)}">${escapeHtml(option.label)}</option>`).join("")}
+function renderCurrentSchedule() {
+  const grid = document.querySelector("#schedule-grid");
+  updateEditButton();
+  if (!currentSchedule) return;
+
+  const rules = schedulingRules();
+  const week = document.querySelector("#schedule-week").value || initialWeek();
+  const dateFormatter = new Intl.DateTimeFormat(document.documentElement.lang, { day: "numeric", month: "short", timeZone: "UTC" });
+  const calendarDate = (index) => dateFormatter.format(new Date(dateForDay(week, index) + "T12:00:00Z"));
+  grid.className = `schedule-grid schedule-${currentViewMode}`;
+
+  function shiftFor(day, shift, label, withHeading = false) {
+    return renderShift(day.key, shift, label, currentSchedule[day.key][shift], rules.required[shift], withHeading);
+  }
+
+  if (currentViewMode === "weekly") {
+    const rows = weekDays.map((day, index) => {
+      const date = dateForDay(week, index);
+      const closed = rules.holidays.has(index);
+      return `<tr>
+        <th scope="row">
+          <button class="schedule-day-link" type="button" data-open-day="${day.key}"
+            aria-label="${t("Abrir")} ${t(day.label)}">
+            <strong>${t(day.label)}</strong>
+            <time datetime="${date}">${calendarDate(index)}</time>
+          </button>
+        </th>
+        ${closed
+          ? `<td colspan="2"><p class="shift-empty">${t("Encerrado")}</p></td>`
+          : `<td>${shiftFor(day, "day", "Dia")}</td><td>${shiftFor(day, "night", "Noite")}</td>`}
+      </tr>`;
+    }).join("");
+
+    grid.innerHTML = `<table class="week-table" aria-label="${t("Escala semanal")}">
+      <colgroup><col class="week-day-column"><col><col></colgroup>
+      <thead><tr><th scope="col">${t("Dia da semana")}</th><th scope="col">${t("Turno de dia")}</th><th scope="col">${t("Turno da noite")}</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+  } else {
+    const day = weekDays.find(({ key }) => key === selectedDayKey);
+    const index = weekDays.indexOf(day);
+    grid.innerHTML = `<div class="daily-heading">
+      <h3>${t(day.label)}</h3>
+      <time datetime="${dateForDay(week, index)}">${calendarDate(index)}</time>
+    </div>
+    ${rules.holidays.has(index) ? `<p class="shift-empty">${t("Encerrado")}</p>` : `<div class="daily-shifts">
+      ${shiftFor(day, "day", "Dia", true)}${shiftFor(day, "night", "Noite", true)}
+    </div>`}`;
+  }
+  updateScheduleCoverageStatus();
+  refreshScheduleConflicts();
+}
+
+function renderShift(dayKey, shiftKey, label, people, required, withHeading) {
+  const shift = `${dayKey}:${shiftKey}`;
+  const title = withHeading || editingSchedule ? `<div class="shift-title">
+    ${withHeading ? `<h4>${t(label)}</h4>` : ""}
+    ${editingSchedule ? `<span>${people.length}/${required} ${t("lugares")}</span>` : ""}
+  </div>` : "";
+
+  const rows = people.map((person) => {
+    const name = escapeHtml(person.name);
+    const start = escapeHtml(person.assignedStart);
+    const end = escapeHtml(person.assignedEnd);
+    if (!editingSchedule) {
+      return `<li class="shift-assignment"><span>${name}</span><span class="shift-hours"><time datetime="${start}">${start}</time>–<time datetime="${end}">${end}</time></span></li>`;
+    }
+
+    const key = escapeHtml(employeeScheduleKey(person));
+    return `<li class="shift-editor">
+      <span class="shift-editor-name">${name}</span>
+      <div class="shift-editor-actions">
+        <button type="button" class="icon-btn drag-shift" draggable="true"
+          data-drag-shift="${shift}:${key}" aria-label="${t("Mover")} ${name}">⠿</button>
+        <button class="icon-btn" type="button" data-remove-from-schedule="${shift}:${key}"
+          aria-label="${t("Remover")} ${name}">×</button>
+      </div>
+      <div class="shift-editor-times">
+        <input type="time" value="${start}" data-schedule-start="${key}" data-day="${dayKey}" data-shift="${shiftKey}" aria-label="${t("Entrada")} · ${name}">
+        <input type="time" value="${end}" data-schedule-end="${key}" data-day="${dayKey}" data-shift="${shiftKey}" aria-label="${t("Saída")} · ${name}">
+      </div>
+    </li>`;
+  }).join("");
+
+  let addControl = "";
+  if (editingSchedule) {
+    const options = scheduleAddOptions(dayKey, shiftKey);
+    addControl = `<div class="shift-manual-control">
+      <select data-add-schedule-person="${shift}" aria-label="${t("Adicionar pessoa")} · ${t(label)}">
+        <option value="">${t("Adicionar pessoa")}</option>
+        ${options.map((option) => `<option value="${escapeHtml(option.id)}">${escapeHtml(option.label)}</option>`).join("")}
       </select>
-      <button class="icon-btn schedule-add-btn" type="button" data-add-to-schedule="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}" aria-label="Adicionar pessoa ao turno ${escapeHtml(name)}" ${addOptions.length ? "" : "disabled"}>
-        <i data-lucide="user-plus"></i>
-      </button>
-    </div>
-  `;
-  const chips = people
-    .map((person) => {
-      const roles = splitRoles(person.role);
-      const personKey = employeeScheduleKey(person);
-      const roleBadges = roles
-        .map((role) => `<span class="chip-role ${escapeHtml(getRoleBadgeClass(role))}">${escapeHtml(role)}</span>`)
-        .join("");
-      const hoursText = person.assignedHoursText || hours;
-      const displayName = isWeekly ? getInitials(person.name) : person.name;
-      const [fallbackStart, fallbackEnd] = hoursText.split("-");
-      const start = person.assignedStart || fallbackStart || "";
-      const end = person.assignedEnd || fallbackEnd || "";
-      return `
-          <div class="person-chip" title="${escapeHtml(person.name)} (${escapeHtml(roleLabel(person.role))}) · ${escapeHtml(hoursText)}">
-          <div class="chip-main-row">
-            <span class="chip-avatar">${escapeHtml(person.name.slice(0, 1).toUpperCase())}</span>
-            <span class="chip-name">${escapeHtml(displayName)}</span>
-            <button type="button" class="icon-btn drag-shift" draggable="true"
-              data-drag-shift="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}:${escapeHtml(personKey)}"
-              aria-label="${escapeHtml(document.documentElement.lang === "en" ? "Move " + person.name : "Mover " + person.name)}">⠿</button>
-            <button class="icon-btn chip-remove-btn" type="button" data-remove-from-schedule="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}:${escapeHtml(personKey)}" aria-label="Remover ${escapeHtml(person.name)} deste turno">
-              <i data-lucide="user-minus"></i>
-            </button>
-          </div>
-            <span class="chip-roles">${roleBadges || `<span class="chip-role ${escapeHtml(getRoleBadgeClass(person.role))}">${escapeHtml(roleLabel(person.role))}</span>`}</span>
-          <div class="chip-edit-hours">
-            <input type="time" value="${escapeHtml(start)}" data-schedule-start="${escapeHtml(personKey)}" data-day="${escapeHtml(dayKey)}" data-shift="${escapeHtml(shiftKey)}" aria-label="Entrada de ${escapeHtml(person.name)}">
-            <span>${t("até")}</span>
-            <input type="time" value="${escapeHtml(end)}" data-schedule-end="${escapeHtml(personKey)}" data-day="${escapeHtml(dayKey)}" data-shift="${escapeHtml(shiftKey)}" aria-label="Saída de ${escapeHtml(person.name)}">
-          </div>
-          <div class="chip-hours-badge">${escapeHtml(hoursText)} · ${(person.assignedDuration || durationBetweenTimes(start, end)).toFixed(1)}h</div>
-        </div>
-      `;
-    })
-    .join("");
+      <button class="icon-btn schedule-add-btn" type="button" data-add-to-schedule="${shift}"
+        aria-label="${t("Adicionar pessoa")} · ${t(label)}" ${options.length ? "" : "disabled"}>+</button>
+    </div>`;
+  }
 
-  const missing = Array.from({ length: Math.max(0, required - people.length) })
-    .map(() => `<div class="person-chip missing"><i data-lucide="user-minus"></i> ${t("Por preencher")}</div>`)
-    .join("");
-
-  return `
-    <div class="shift" data-shift-target="${escapeHtml(dayKey)}:${escapeHtml(shiftKey)}">
-      <div class="shift-title">
-        <span class="shift-name-tag">${escapeHtml(name)}</span>
-        <span class="shift-meta-tag">${escapeHtml(hours)} · ${people.length}/${required}</span>
-      </div>
-      <div class="shift-chips-list">
-        ${chips}${missing}
-      </div>
-      ${addControl}
-    </div>
-  `;
+  return `<div class="schedule-shift" data-shift-target="${shift}">
+    ${title}
+    ${rows ? `<ul class="shift-assignments">${rows}</ul>` : `<p class="shift-empty">${t("Sem turnos atribuídos")}</p>`}
+    ${addControl}
+  </div>`;
 }
 
 // Render Statistics Dashboard Page
@@ -1792,7 +1764,7 @@ function handleScheduleTimeEdit(event) {
   const person = currentSchedule[dayKey]?.[shiftKey]?.find((item) => employeeScheduleKey(item) === String(employeeId));
   if (!person) return;
 
-  const chip = input.closest(".person-chip");
+  const chip = input.closest(".shift-editor");
   const startInput = chip?.querySelector("[data-schedule-start]");
   const endInput = chip?.querySelector("[data-schedule-end]");
   const start = startInput?.value || person.assignedStart || "09:00";
@@ -1820,8 +1792,6 @@ function handleScheduleTimeEdit(event) {
   person.assignedHoursText = `${start}-${end}`;
   recalculateAssignedHoursFromSchedule(currentSchedule);
 
-  const badge = chip?.querySelector(".chip-hours-badge");
-  if (badge) badge.textContent = `${person.assignedHoursText} · ${duration.toFixed(1)}h`;
   updateScheduleCoverageStatus(currentSchedule);
   refreshScheduleConflicts();
   renderStatistics();
@@ -1859,6 +1829,13 @@ function moveScheduleAssignment(source, target) {
 }
 
 function handleScheduleClick(event) {
+  const day = event.target.closest("[data-open-day]");
+  if (day) {
+    setScheduleView("daily", day.dataset.openDay);
+    document.querySelector('.schedule-day-tab[aria-pressed="true"]')?.focus();
+    return;
+  }
+
   const moveButton = event.target.closest("[data-drag-shift]");
   if (moveButton) {
     const source = moveButton.dataset.dragShift;
@@ -1884,29 +1861,19 @@ function handleScheduleClick(event) {
   const addBtn = event.target.closest("[data-add-to-schedule]");
   if (addBtn) {
     const [dayKey, shiftKey] = addBtn.dataset.addToSchedule.split(":");
-    const select = addBtn.closest(".shift")?.querySelector(`[data-add-schedule-person="${dayKey}:${shiftKey}"]`);
+    const select = addBtn.closest(".schedule-shift")?.querySelector(`[data-add-schedule-person="${dayKey}:${shiftKey}"]`);
     addEmployeeToSchedule(dayKey, shiftKey, select?.value || "");
   }
 }
 
-// View Mode Toggle Handler
-document.querySelectorAll("#view-mode-toggle .view-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll("#view-mode-toggle .view-btn").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    currentViewMode = btn.dataset.view;
-
-    const selectorBar = document.querySelector("#mobile-day-selector");
-    if (selectorBar) {
-      selectorBar.style.display = currentViewMode === "daily" ? "flex" : "none";
-    }
-
-    if (currentSchedule) {
-      renderCurrentSchedule();
-    } else {
-      generateSchedule();
-    }
-  });
+document.querySelector("#view-mode-toggle").addEventListener("click", (event) => {
+  const view = event.target.closest("[data-view]");
+  if (view) setScheduleView(view.dataset.view);
+});
+document.querySelector("#edit-schedule").addEventListener("click", () => {
+  editingSchedule = !editingSchedule;
+  if (editingSchedule) document.querySelector("#schedule-options").open = false;
+  renderCurrentSchedule();
 });
 
 // Dock Navigation Click Handler
@@ -2067,14 +2034,9 @@ document.querySelector("#team-grid")?.addEventListener("click", async (event) =>
     switchPage("escala");
   }
 
-  const selectorBar = document.querySelector("#mobile-day-selector");
-  if (selectorBar) {
-    selectorBar.style.display = currentViewMode === "daily" ? "flex" : "none";
-  }
-
   renderSales();
   renderTeam();
-  renderMobileDaySelector();
+  setScheduleView(currentViewMode);
   generateSchedule();
   try {
     if (showSession(await fetchSession())) await loadEstablishment({ migrate: true });

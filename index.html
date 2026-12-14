@@ -55,28 +55,29 @@
 
     <!-- Estrutura Principal da Aplicação -->
     <main class="app-shell">
-      <header class="topbar">
-        <label for="establishment-select">
-          Estabelecimento
-          <select id="establishment-select"></select>
-        </label>
-        <div class="topbar-right auxiliary-controls">
-        <div class="auxiliary-controls">
-          <label>Idioma
-            <select data-language><option value="pt">Português</option><option value="en">English</option></select>
+      <header class="topbar app-topbar">
+        <h1 class="app-name">Relleno Shifts</h1>
+        <div class="topbar-right">
+          <label for="establishment-select" class="location-field">
+            Estabelecimento
+            <select id="establishment-select"></select>
           </label>
-          <label>Tema
-            <select data-theme-choice><option value="dark">Escuro</option><option value="light">Claro</option></select>
-          </label>
+          <details class="account-settings">
+            <summary>Preferências</summary>
+            <div class="auxiliary-controls">
+              <label>Idioma
+                <select data-language><option value="pt">Português</option><option value="en">English</option></select>
+              </label>
+              <label>Tema
+                <select data-theme-choice><option value="dark">Escuro</option><option value="light">Claro</option></select>
+              </label>
+              <button class="secondary-action logout-action" id="logout-button" type="button">Terminar Sessão</button>
+            </div>
+          </details>
         </div>
-          <button class="secondary-action logout-action" id="logout-button" type="button">
-            <i data-lucide="log-out"></i>
-            Terminar Sessão
-          </button>
-        </div>
+        <span id="demo-banner" hidden>Demonstração pública · Dados fictícios</span>
       </header>
 
-      <p id="demo-banner" hidden>Demonstração pública · Dados fictícios</p>
       <p id="app-status" role="status" aria-live="polite"></p>
       <section id="employee-portal" aria-labelledby="employee-portal-title">
         <h1 id="employee-portal-title">A minha escala</h1>
@@ -84,16 +85,7 @@
         <div id="employee-schedule-status" aria-live="polite"></div>
       </section>
 
-      <!-- Apresentação Central -->
-      <section class="stage" aria-labelledby="page-title">
-        <div class="hero-copy">
-          <h1 id="page-title">Relleno Shifts</h1>
-          <p>Planeie turnos, cruze a disponibilidade da equipa e otimize escalas conforme a previsão de vendas.</p>
-        </div>
-      </section>
-
-      <!-- Dock de Navegação (5 Páginas Dedicadas) -->
-      <nav class="dock" aria-label="Navegação principal">
+      <nav class="app-nav" aria-label="Navegação principal">
         <a class="dock-item active" data-page="escala" href="#escala">
           <i data-lucide="calendar-days"></i>
           <span>Escala</span>
@@ -116,52 +108,49 @@
         </a>
       </nav>
 
-      <!-- PÁGINA 1: ESCALA DE TURNOS -->
-      <section class="page-section active" id="page-escala">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">Semana Atual</p>
-            <h2>Escala de Turnos</h2>
+      <section class="page-section active" id="page-escala" aria-labelledby="schedule-title">
+        <div class="schedule-heading">
+          <div class="schedule-title-group">
+            <h2 id="schedule-title">Escala de Turnos</h2>
+            <label class="schedule-week-field">Semana <input id="schedule-week" type="date" required></label>
           </div>
-          
-          <div class="schedule-actions-bar">
-            <label>Semana (segunda-feira) <input id="schedule-week" type="date" required></label>
-            <button type="button" class="secondary-action" id="publish-schedule">Publicar escala</button>
-            <button type="button" class="secondary-action" id="schedule-pdf">Imprimir / PDF</button>
-            <button type="button" class="secondary-action" id="schedule-xlsx">Exportar Excel</button>
-            <div class="view-mode-toggle" id="view-mode-toggle">
-              <button class="view-btn active" data-view="daily" type="button">Dia</button>
-              <button class="view-btn" data-view="weekly" type="button">Semana</button>
-            </div>
-
-            <button class="secondary-action" id="clear-schedule" type="button">
-              <i data-lucide="trash-2"></i>
-              Limpar Escala
-            </button>
-
-            <button class="primary-action" id="generate-schedule" type="button">
-              <i data-lucide="wand-sparkles"></i>
-              Gerar Melhor Escala
-            </button>
+          <div class="schedule-actions">
+            <button type="button" class="secondary-action" id="generate-schedule">Gerar escala</button>
+            <button type="button" class="primary-action" id="publish-schedule">Publicar escala</button>
           </div>
         </div>
 
-        <!-- Seletor de Dia no Telemóvel -->
-        <div class="day-selector-bar" id="mobile-day-selector"></div>
-
-        <section class="panel schedule-panel" aria-label="Escala sugerida">
-          <div class="panel-heading">
-            <h3>Escala Sugerida</h3>
-            <span id="coverage-status">Pronta para gerar</span>
+        <div class="schedule-toolbar">
+          <div class="schedule-view-switch" id="view-mode-toggle" role="group" aria-label="Vista da escala">
+            <button class="view-btn" data-view="weekly" type="button">Semana</button>
+            <button class="view-btn" data-view="daily" type="button">Dia</button>
           </div>
-          <div class="schedule-alert" id="schedule-alert" hidden></div>
-          <div class="schedule-grid mode-daily" id="schedule-grid"></div>
-          <p id="schedule-feedback" role="status" aria-live="polite"></p>
-          <details class="panel" id="schedule-publications">
+          <span id="coverage-status" class="schedule-coverage" role="status">Pronta para gerar</span>
+          <button type="button" class="secondary-action" id="edit-schedule" aria-pressed="false">Editar turnos</button>
+        </div>
+
+        <div class="day-selector-bar schedule-day-picker" id="mobile-day-selector" role="group" aria-label="Escolher dia" hidden></div>
+
+        <div class="schedule-grid" id="schedule-grid"></div>
+        <p id="schedule-feedback" role="status" aria-live="polite"></p>
+
+        <details class="schedule-disclosure" id="schedule-diagnostics" hidden>
+          <summary>Detalhes da cobertura</summary>
+          <div id="schedule-alert"></div>
+        </details>
+
+        <details class="schedule-disclosure" id="schedule-options">
+          <summary>Mais opções</summary>
+          <div class="schedule-extra-actions">
+            <button type="button" class="secondary-action" id="schedule-pdf">Imprimir / PDF</button>
+            <button type="button" class="secondary-action" id="schedule-xlsx">Exportar Excel</button>
+            <button type="button" class="secondary-action" id="clear-schedule">Limpar Escala</button>
+          </div>
+          <details id="schedule-publications">
             <summary>Histórico de publicações</summary>
             <div id="schedule-history"></div>
           </details>
-        </section>
+        </details>
       </section>
 
       <!-- PÁGINA 2: GESTÃO DA EQUIPA -->
