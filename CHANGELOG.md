@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show a compact weekly overview and a one-day mobile view. Keep editing and export controls available on demand.
+
 - Replace shared administrator credentials with Supabase Auth and secure session cookies.
 - Add database-backed sign-in limits and establishment-scoped permissions.
 - Add weekly schedule publication history, employee accounts, and in-app notices.

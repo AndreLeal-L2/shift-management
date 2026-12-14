@@ -12,7 +12,7 @@ Relleno Shifts helps restaurant teams plan weekly shifts around employee availab
 
 ![Weekly schedule with fictional demo data](docs/screenshots/demo-planning.png)
 
-[View the fictional team screenshot](docs/screenshots/demo-team.png)
+[Mobile day view](docs/screenshots/demo-mobile.png) · [Fictional team](docs/screenshots/demo-team.png)
 
 ## Try it locally
 
